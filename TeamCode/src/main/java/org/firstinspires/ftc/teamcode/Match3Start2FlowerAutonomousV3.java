@@ -104,7 +104,7 @@ public class Match3Start2FlowerAutonomousV3 extends LinearOpMode {
 
     // Flower location for pollen retrieval
     private double flowerXInches = -60.0;
-    private double flowerYInches = -30.5;
+    private double flowerYInches = -30.5+6.0;
     private double flowerHeadingDegrees = 180.0; // flower entry is always the nearest of 0, 90, 180, -90 (was 170)
 
     // Flower pollen retrieval tuning

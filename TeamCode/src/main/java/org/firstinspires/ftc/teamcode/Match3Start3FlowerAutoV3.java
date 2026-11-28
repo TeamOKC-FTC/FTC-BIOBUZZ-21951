@@ -109,7 +109,7 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
     private double autoLeaveHeadingDegrees = 90.0; // 0 deg = Facing Forward away from driver
 
     // Start 3 flower location for pollen retrieval (same flower as Match2Start1FlowerAutonomous)
-    private double flowerXInches = -30.0;
+    private double flowerXInches = -30.0+5.0;
     private double flowerYInches = 59.0;
     private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90 (was 80)
     private static final double FLOWER_APPROACH_OFFSET_INCHES = 10.0; // approach point this far short (-Y) of the flower (was 8)
@@ -707,7 +707,7 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
                 // Back away from the flower (robot faces +Y, so back up toward -Y).
                 // Once out: intake off, then bar to STOWED right away (before any significant turn).
                 // The bar stays STOWED for every step after this one.
-                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches - FLOWER_APPROACH_OFFSET_INCHES, 3000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches - FLOWER_APPROACH_OFFSET_INCHES-2.0, 3000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
                     intake.setPower(0.0);
                     flowerBar.setPosition(flowerBarStowedPosition);
                     advanceStep();

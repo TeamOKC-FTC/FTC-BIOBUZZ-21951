@@ -98,7 +98,7 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     private double autoLeaveHeadingDegrees = 90.0; // 0 deg = Facing Forward away from driver
 
     // Flower location for pollen retrieval
-    private double flowerXInches = -30.0;
+    private double flowerXInches = -26.0;
     private double flowerYInches = 59.0;
     private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90 (was 80)
 
