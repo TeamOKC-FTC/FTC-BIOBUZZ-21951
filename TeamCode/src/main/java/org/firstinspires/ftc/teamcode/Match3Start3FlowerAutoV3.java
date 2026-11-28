@@ -65,7 +65,7 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
     // Shooter RPM scales with distance to goal (same as Match3LimeLightTeleopV3):
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
     private double pollenShooterRPMSlope = 3.3;
-    private double pollenShooterRPMOffset = 2511.3;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
+    private double pollenShooterRPMOffset = 2511.3-15.0;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
     private double pollenShooterRPMGain = 1.0; // fixed in auto (no dpad adjustment)
     private static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
     private int pollenShooterSpeed = 2366 * 28 / 60; // RPM converted to ticks/sec (recomputed every loop from distance)
@@ -109,7 +109,7 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
     private double autoLeaveHeadingDegrees = 90.0; // 0 deg = Facing Forward away from driver
 
     // Start 3 flower location for pollen retrieval (same flower as Match2Start1FlowerAutonomous)
-    private double flowerXInches = -30.0+5.0;
+    private double flowerXInches = -30.0+5.0+2.5;
     private double flowerYInches = 59.0;
     private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90 (was 80)
     private static final double FLOWER_APPROACH_OFFSET_INCHES = 10.0; // approach point this far short (-Y) of the flower (was 8)

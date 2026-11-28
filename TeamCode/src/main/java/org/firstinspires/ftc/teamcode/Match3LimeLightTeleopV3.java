@@ -64,7 +64,7 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
     // The gamepad2 dpad adjusts the gain (1.0 = use the slope as-is).
     private double pollenShooterRPMSlope = 3.3;
-    private double pollenShooterRPMOffset = 2511.3;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
+    private double pollenShooterRPMOffset = 2511.3-15.0;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
     private double pollenShooterRPMGain = 1.0;
     private double nectarShooterRPMSlope = 3.6;
     private double nectarShooterRPMOffset = 2570;  // 2570 RPM at 39 in (was 2400)
@@ -354,9 +354,8 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
                     setFlowerBar(FLOWER_BAR_GATHERING);
                 }
             }
-
             // Gate toggle
-            if (isPressed(gamepad2.x, BTN_X)) {
+            if (isPressed(gamepad2.right_trigger_pressed, BTN_X)) {
                 if (pollenGateBlocked) {
                     pollenGate.setPosition(pollenGateOpen);
                     pollenGateBlocked = false;
@@ -366,7 +365,7 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
                 }
             }
             // Gate toggle
-            if (isPressed(gamepad2.b, BTN_B)) {
+            if (isPressed(gamepad2.left_trigger_pressed, BTN_B)) {
                 if (nectarGateBlocked) {
                     nectarGate.setPosition(nectarGateOpen);
                     nectarGateBlocked = false;
