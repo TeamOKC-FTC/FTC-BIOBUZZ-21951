@@ -672,8 +672,18 @@ public class Match3Start3Shoot1FlowerAutoV3 extends LinearOpMode {
                 }
                 break;
 
-            // ---- Hive rose: shoot from the start location ----
+            // ---- Move off the wall (both paths) ----
             case 10:
+                if (moveToWaypoint(85.0, autoStartXInches, autoStartYInches-1.0, 2000, false, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
+                    if (skipFlower) jumpToStep(40); else advanceStep(); // 40 = park
+                }
+                if (elapsedInStep >= 5000.0) {
+                    stopAllDriveMotors(false);
+                    if (skipFlower) jumpToStep(40); else advanceStep(); // 40 = park
+                }
+                break;
+            // ---- Hive rose: shoot from the start location ----
+            case 11:
                 // Shoot. RPM is usually already OK, since the shooter has been spinning during the hive wait.
                 if (runShot(nowMs, elapsedInStep)) {
                     jumpToStep(20);
