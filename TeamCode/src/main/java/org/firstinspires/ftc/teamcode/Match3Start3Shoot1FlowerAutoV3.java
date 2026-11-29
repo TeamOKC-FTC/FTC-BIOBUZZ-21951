@@ -119,13 +119,13 @@ public class Match3Start3Shoot1FlowerAutoV3 extends LinearOpMode {
 
     // Flower F1 entry (step 24). Flower center X = -24; robot center 2 in. to the RIGHT of it
     // (facing +Y, robot right = +X) for the new bar (was -30+5+2.5, field tuned 11-28)
-    private double flowerXInches = -24.0+2.0;
-    private double flowerYInches = 59.0;
+    private double flowerXInches = -24.0+1.5;
+    private double flowerYInches = 59.0+2.0;
     private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90
 
     // Flower approach (step 22, and pass-through in step 56) and back-out (step 27): this far short (-Y) of the flower entry.
     // The back-out stops 2 in. further out (field tweak 11-28).
-    private static final double FLOWER_APPROACH_OFFSET_INCHES = 10.0;
+    private static final double FLOWER_APPROACH_OFFSET_INCHES = 14.0;
     private double flowerApproachXInches = flowerXInches;
     private double flowerApproachYInches = flowerYInches - FLOWER_APPROACH_OFFSET_INCHES;
     private double flowerBackOutXInches = flowerXInches;
@@ -723,7 +723,7 @@ public class Match3Start3Shoot1FlowerAutoV3 extends LinearOpMode {
 
             case 24:
                 // Drive forward into the flower
-                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches, 3000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches, 1500, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 5000.0) {
