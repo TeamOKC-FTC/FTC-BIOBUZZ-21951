@@ -318,9 +318,13 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
         }
 
         stopAllDriveMotors(true);
-        sleep(500); // Wait 200ms for robot to physically settle after braking
-        pinpoint.update();
-        saveEndPoseToStorage();
+        // Only re-save if the auto finished on its own. After STOP (or the 30s timer) the Pinpoint
+        // I2C read returns all zeros, which would overwrite the good pose saved in the loop above.
+        if (!isStopRequested()) {
+            sleep(500); // Wait for robot to physically settle after braking
+            pinpoint.update();
+            saveEndPoseToStorage();
+        }
     }
 
     /**
