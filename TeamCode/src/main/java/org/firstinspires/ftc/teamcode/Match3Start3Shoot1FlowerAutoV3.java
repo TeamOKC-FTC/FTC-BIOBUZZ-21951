@@ -172,8 +172,8 @@ public class Match3Start3Shoot1FlowerAutoV3 extends LinearOpMode {
     private int hiveTagCount = 0;
 
     // Flower pollen retrieval tuning
-    private static final double FLOWER_BAR_MOVE_MS = 1000;     // time allowed for the bar to reach GATHERING before driving into the flower
-    private static final double FLOWER_GATHER_DWELL_MS = 3000; // pause in the flower with the bar GATHERING and intake on (replaces flipper cycling)
+    private static final double FLOWER_BAR_MOVE_MS = 500;     // time allowed for the bar to reach GATHERING before driving into the flower
+    private static final double FLOWER_GATHER_DWELL_MS = 2000; // pause in the flower with the bar GATHERING and intake on (replaces flipper cycling)
 
     // Heading correction tuning
     private static final double MIN_TURN_POWER = 0.17; // measured minimum power to overcome drivetrain static friction
