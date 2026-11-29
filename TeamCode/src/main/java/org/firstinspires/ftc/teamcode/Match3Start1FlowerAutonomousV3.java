@@ -22,14 +22,14 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * Match 3 Autonomous OpMode for Start 1 position.
  * After shooting and the intermediate move, drives to a flower and retrieves pollen
  * (flippers open, flower bar GATHERING, intake on, 3 sec pause in the flower), backs away
- * with the intake still on, then parks with the bar RUNNING.
- * Flower bar (servo "flowerBar"): STOWED at start and while shooting, RUNNING when driving.
+ * with the intake still on, then parks.
+ * Flower bar (servo "flowerBar"): STOWED for the whole auto except GATHERING for the flower.
  * At the conclusion of autonomous, saves the final Pinpoint pose into
  * PoseStorage.currentPose so that TeleOp can carry over exact field position.
  * -----------------------------------------------------------------------------
  */
 
-@Autonomous(name="Match3Start1FlowerAutonomousV3", group="Linear OpMode", preselectTeleOp="Match3LimeLightTeleopV3")
+@Autonomous(name="Start1AutoV3", group="Linear OpMode", preselectTeleOp="LimeLightTeleopV3")
 public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
 
     // Declare OpMode members for hardware.
@@ -55,7 +55,7 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     // Shooter RPM scales with distance to goal (same as Match3LimeLightTeleopV3):
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
     private double pollenShooterRPMSlope = 3.3;
-    private double pollenShooterRPMOffset = 2511.3-15.0;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
+    private double pollenShooterRPMOffset = 2511.3-15.0;  // ~2615 RPM at 36 in (was 2400, match 2 data was 2366)
     private double pollenShooterRPMGain = 1.0; // fixed in auto (no dpad adjustment)
     private static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
     private int pollenShooterSpeed = 2366 * 28 / 60; // RPM converted to ticks/sec (recomputed every loop from distance)
@@ -75,11 +75,9 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     private final double flipperLeftOpenPosition=0.05;
 
     // Flower bar positions (same as Match3LimeLightTeleopV3) - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
-    //   STOWED:    uppermost. Start position and backwall shooting position. Interferes with a running intake.
-    //   RUNNING:   middle. Normal position when driving around, required when running the intake.
+    //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
     //   GATHERING: lowest. Used for retrieving pollen from a flower.
     private final double flowerBarStowedPosition=0.0;
-    private final double flowerBarRunningPosition=0.21;
     private final double flowerBarGatheringPosition=0.58;
     private double pollenFilteredRPM = 0;
     private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
@@ -88,22 +86,47 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
     private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
 
-    // Starting Match Pose
+    // =========================================================================================
+    // FIELD POSITIONS - every point this auto drives to. Edit these on the field.
+    //   Pinpoint field inches: (0,0) = field center, +X = right (toward blue), +Y = away from
+    //   the audience. Heading 0 = facing +X, + = counter-clockwise. Positions are the ROBOT CENTER.
+    //   Listed in the order the robot visits them; (step N) = case number in runAutonomousSequence.
+    // =========================================================================================
+    // Start pose, 1st shot from here (step 1)
     private double autoStartXInches = -9.5;
     private double autoStartYInches =  -71.0+9.0;
-    private double autoStartHeadingDegrees = -90.0; // 0 deg = Facing Forward away from driver
+    private double autoStartHeadingDegrees = -90.0;
 
+    // Under the hive, still facing the audience (step 3)
+    private double underHiveXInches = -9.5;
+    private double underHiveYInches = (24.0+18.0+9.0) - 21.0;     // 30.0
+    private double underHiveHeadingDegrees = -90.0;
+
+    // Turn to face the back wall, just past the hive (step 4)
+    private double turnXInches = -9.5 - 3.0;                       // -12.5
+    private double turnYInches = (24.0+18.0+9.0) - 21.0;           // 30.0
+    private double turnHeadingDegrees = 90.0;
+
+    // Flower F1 entry (step 7). Flower center X = -24; robot center 2 in. to the RIGHT of it
+    // (facing +Y, robot right = +X) for the new bar (was -26+2, field tuned 11-28)
+    private double flowerXInches = -24.0+2.0;
+    private double flowerYInches = 59.0;
+    private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90
+
+    // Flower approach (step 5) and back-out (step 10): this far short (-Y) of the flower entry
+    private static final double FLOWER_APPROACH_OFFSET_INCHES = 10.0;
+    private double flowerApproachXInches = flowerXInches;
+    private double flowerApproachYInches = flowerYInches - FLOWER_APPROACH_OFFSET_INCHES;
+    private double flowerBackOutXInches = flowerXInches;
+    private double flowerBackOutYInches = flowerYInches - FLOWER_APPROACH_OFFSET_INCHES;
+
+    // Park, facing the back wall (step 11)
     private double autoLeaveXInches = -71.0+5.0+9.0;
     private double autoLeaveYInches =  24.0+18.0+9.0;
-    private double autoLeaveHeadingDegrees = 90.0; // 0 deg = Facing Forward away from driver
-
-    // Flower location for pollen retrieval
-    private double flowerXInches = -26.0+2.0;
-    private double flowerYInches = 59.0;
-    private double flowerHeadingDegrees = 90.0; // flower entry is always the nearest of 0, 90, 180, -90 (was 80)
+    private double autoLeaveHeadingDegrees = 90.0;
+    // ===================================== end FIELD POSITIONS ===============================
 
     // Flower pollen retrieval tuning
-    private static final double FLOWER_APPROACH_OFFSET_INCHES = 10.0; // approach point this far short of the flower
     private static final double FLOWER_BAR_MOVE_MS = 1000;     // time allowed for the bar to reach GATHERING before driving into the flower
     private static final double FLOWER_GATHER_DWELL_MS = 3000; // pause in the flower with the bar GATHERING and intake on (replaces flipper cycling)
 
@@ -533,9 +556,8 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
                 break;
 
             case 3:
-                // Done shooting - bar to RUNNING for driving around
-                flowerBar.setPosition(flowerBarRunningPosition);
-                if (moveToWaypoint(autoStartHeadingDegrees, autoStartXInches, autoLeaveYInches - 21.0, 8000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
+                // Done shooting - drive under the hive (bar stays STOWED)
+                if (moveToWaypoint(underHiveHeadingDegrees, underHiveXInches, underHiveYInches, 8000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 10000.0) {
@@ -544,7 +566,7 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
                 }
                 break;
             case 4:
-                if (moveToWaypoint(90.0, autoStartXInches-3, autoLeaveYInches - 21.0, 8000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(turnHeadingDegrees, turnXInches, turnYInches, 8000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 10000.0) {
@@ -557,7 +579,7 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
             case 5:
                 // Flower approach point: FLOWER_APPROACH_OFFSET_INCHES short (-Y) of the flower,
                 // facing the flower. Precise full stop, so the drive into the flower is straight in.
-                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches - FLOWER_APPROACH_OFFSET_INCHES, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flowerHeadingDegrees, flowerApproachXInches, flowerApproachYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 7000.0) {
@@ -606,7 +628,7 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
             case 10:
                 // Back away from the flower (robot faces +Y, so back up toward -Y).
                 // Once out: intake off, bar to STOWED (no more intake this auto).
-                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches - FLOWER_APPROACH_OFFSET_INCHES, 3000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flowerHeadingDegrees, flowerBackOutXInches, flowerBackOutYInches, 3000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
                     intake.setPower(0.0);
                     flowerBar.setPosition(flowerBarStowedPosition);
                     advanceStep();

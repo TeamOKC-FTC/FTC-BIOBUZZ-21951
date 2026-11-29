@@ -29,13 +29,12 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *               Pinpoint field odometry calculation.
  *
  * FLOWER BAR (V3 robot, servo "flowerBar"):
- *   - gamepad2 left bumper:  toggle STOWED <-> RUNNING
- *   - gamepad2 right bumper: toggle RUNNING <-> GATHERING
- *   - Starts STOWED. The driver manages it: STOWED interferes with a running intake.
+ *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
+ *   - Starts STOWED. The driver manages it. The intake can run with the bar STOWED.
  * --------------------------------------------------------------------------------
  */
 
-@TeleOp(name="Match3LimeLightTeleopV3", group="Linear OpMode")
+@TeleOp(name="LimeLightTeleopV3", group="Linear OpMode")
 public class Match3LimeLightTeleopV3 extends LinearOpMode {
 
     // Declare OpMode members for hardware.
@@ -64,10 +63,10 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
     // The gamepad2 dpad adjusts the gain (1.0 = use the slope as-is).
     private double pollenShooterRPMSlope = 3.3;
-    private double pollenShooterRPMOffset = 2511.3-15.0;  // 2640 RPM at 39 in (was 2400, match 2 data was 2366)
+    private double pollenShooterRPMOffset = 2511.3-15.0;  // ~2615 RPM at 36 in (was 2400, match 2 data was 2366)
     private double pollenShooterRPMGain = 1.0;
     private double nectarShooterRPMSlope = 3.6;
-    private double nectarShooterRPMOffset = 2570;  // 2570 RPM at 39 in (was 2400)
+    private double nectarShooterRPMOffset = 2570;  // ~2700 RPM at 36 in (nectar needs higher RPM than pollen; was 2441.3 with slope 3.3)
     private double nectarShooterRPMGain = 1.0;
     private static final double SHOOTER_RPM_GAIN_STEP = 0.1; // rpm slope gain change per dpad press about 10rpm per press
     private static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
@@ -93,7 +92,6 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     private final int BTN_LEFT_BUMPER = 6;
     private final int BTN_X = 7;
     private final int BTN_B = 8;
-    private final int BTN_G2_LEFT_BUMPER = 9;
     private final int BTN_G2_RIGHT_BUMPER = 10;
     private final double pollenGateClosed=1.0;
     private final double pollenGateOpen=0.6;
@@ -105,15 +103,12 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     private final double flipperLeftOpenPosition=0.05;
 
     // Flower bar positions - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
-    //   STOWED:    uppermost. Start position and backwall shooting position. Interferes with a running intake.
-    //   RUNNING:   middle. Normal position when driving around, required when running the intake.
+    //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
     //   GATHERING: lowest. Used for retrieving pollen from a flower.
     private final double flowerBarStowedPosition=0.0;
-    private final double flowerBarRunningPosition=0.21;
     private final double flowerBarGatheringPosition=0.58;
     private static final int FLOWER_BAR_STOWED = 0;
-    private static final int FLOWER_BAR_RUNNING = 1;
-    private static final int FLOWER_BAR_GATHERING = 2;
+    private static final int FLOWER_BAR_GATHERING = 1;
     private int flowerBarState = FLOWER_BAR_STOWED;
 
     private final double[] buttonLastPressTime = new double[11];
@@ -335,21 +330,11 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
                 }
             }
 
-            // Flower bar toggles (driver manages the bar - the intake does not move it)
-            // gamepad2 left bumper:  stowed <-> running (from gathering, goes to running)
-            if (isPressed(gamepad2.left_bumper, BTN_G2_LEFT_BUMPER)) {
-                if (flowerBarState == FLOWER_BAR_STOWED) {
-                    setFlowerBar(FLOWER_BAR_RUNNING);
-                } else if (flowerBarState == FLOWER_BAR_RUNNING) {
-                    setFlowerBar(FLOWER_BAR_STOWED);
-                } else {
-                    setFlowerBar(FLOWER_BAR_RUNNING);
-                }
-            }
-            // gamepad2 right bumper: running <-> gathering (from stowed, goes to gathering)
+            // Flower bar toggle (driver manages the bar - the intake does not move it)
+            // gamepad2 right bumper: stowed <-> gathering
             if (isPressed(gamepad2.right_bumper, BTN_G2_RIGHT_BUMPER)) {
                 if (flowerBarState == FLOWER_BAR_GATHERING) {
-                    setFlowerBar(FLOWER_BAR_RUNNING);
+                    setFlowerBar(FLOWER_BAR_STOWED);
                 } else {
                     setFlowerBar(FLOWER_BAR_GATHERING);
                 }
@@ -572,13 +557,11 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
         pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, startXInches, startYInches, AngleUnit.DEGREES, startHeadingDegrees));
     }
 
-    // Moves the flower bar to STOWED, RUNNING, or GATHERING and remembers the state
+    // Moves the flower bar to STOWED or GATHERING and remembers the state
     private void setFlowerBar(int state) {
         flowerBarState = state;
         if (state == FLOWER_BAR_STOWED) {
             flowerBar.setPosition(flowerBarStowedPosition);
-        } else if (state == FLOWER_BAR_RUNNING) {
-            flowerBar.setPosition(flowerBarRunningPosition);
         } else {
             flowerBar.setPosition(flowerBarGatheringPosition);
         }
@@ -586,7 +569,6 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
 
     private String flowerBarStateName() {
         if (flowerBarState == FLOWER_BAR_STOWED) return "STOWED";
-        if (flowerBarState == FLOWER_BAR_RUNNING) return "RUNNING";
         return "GATHERING";
     }
 

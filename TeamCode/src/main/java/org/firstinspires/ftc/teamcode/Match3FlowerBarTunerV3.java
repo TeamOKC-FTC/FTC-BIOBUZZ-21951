@@ -10,31 +10,30 @@ import com.qualcomm.robotcore.util.ElapsedTime;
  * Match3FlowerBarTunerV3
  * --------------------------------------------------------------------------------
  * Tuning OpMode for the V3 robot flower bar (servo "flowerBar"). No driving.
- * Use it to find the STOWED, RUNNING, and GATHERING servo positions, then copy the
+ * Use it to find the STOWED and GATHERING servo positions, then copy the
  * values shown in telemetry into the flowerBar...Position constants of the Match3 V3 files.
  *
  * gamepad1:
  *   Y            select STOWED and move there
- *   B            select RUNNING and move there
  *   A            select GATHERING and move there
  *   dpad up/down     selected position +0.01 / -0.01 (fine)
  *   dpad right/left  selected position +0.05 / -0.05 (coarse)
- *   right trigger    run the intake (check the bar clears it in RUNNING and GATHERING)
+ *   right trigger    run the intake (check the bar clears it in STOWED and GATHERING)
  *
- * All three positions start at 0.5, so the servo moves to center when START is pressed.
+ * Both positions start at 0.5, so the servo moves to center when START is pressed.
  * --------------------------------------------------------------------------------
  */
 
-@TeleOp(name="Match3FlowerBarTunerV3", group="Linear OpMode")
+@TeleOp(name="FlowerBarTunerV3", group="Linear OpMode")
 public class Match3FlowerBarTunerV3 extends LinearOpMode {
 
     private Servo   flowerBar = null;
     private DcMotor intake    = null;
     private ElapsedTime runtime = new ElapsedTime();
 
-    // Positions being tuned (index 0 = STOWED, 1 = RUNNING, 2 = GATHERING)
-    private final double[] positions = {0.5, 0.5, 0.5};
-    private final String[] names = {"STOWED", "RUNNING", "GATHERING"};
+    // Positions being tuned (index 0 = STOWED, 1 = GATHERING)
+    private final double[] positions = {0.5, 0.5};
+    private final String[] names = {"STOWED", "GATHERING"};
     private int selected = 0;
 
     private static final double FINE_STEP = 0.01;
@@ -42,7 +41,6 @@ public class Match3FlowerBarTunerV3 extends LinearOpMode {
 
     // Button Indices
     private final int BTN_Y = 0;
-    private final int BTN_B = 1;
     private final int BTN_A = 2;
     private final int BTN_DPAD_UP = 3;
     private final int BTN_DPAD_DOWN = 4;
@@ -67,8 +65,7 @@ public class Match3FlowerBarTunerV3 extends LinearOpMode {
         while (opModeIsActive()) {
             // Select which position to tune
             if (isPressed(gamepad1.y, BTN_Y)) selected = 0;
-            if (isPressed(gamepad1.b, BTN_B)) selected = 1;
-            if (isPressed(gamepad1.a, BTN_A)) selected = 2;
+            if (isPressed(gamepad1.a, BTN_A)) selected = 1;
 
             // Adjust the selected position
             if (isPressed(gamepad1.dpad_up, BTN_DPAD_UP))       positions[selected] += FINE_STEP;
@@ -87,10 +84,9 @@ public class Match3FlowerBarTunerV3 extends LinearOpMode {
             telemetry.addData("Servo position", "%.2f", positions[selected]);
             telemetry.addLine();
             telemetry.addData("flowerBarStowedPosition",    "%.2f", positions[0]);
-            telemetry.addData("flowerBarRunningPosition",   "%.2f", positions[1]);
-            telemetry.addData("flowerBarGatheringPosition", "%.2f", positions[2]);
+            telemetry.addData("flowerBarGatheringPosition", "%.2f", positions[1]);
             telemetry.addLine();
-            telemetry.addLine("Y=stowed  B=running  A=gathering");
+            telemetry.addLine("Y=stowed  A=gathering");
             telemetry.addLine("dpad up/down +-0.01   right/left +-0.05");
             telemetry.addLine("right trigger = intake");
             telemetry.update();
