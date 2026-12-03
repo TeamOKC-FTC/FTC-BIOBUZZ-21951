@@ -87,8 +87,8 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
     // Flower bar positions (same as Match3LimeLightTeleopV3) - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
     //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
     //   GATHERING: lowest. Used for retrieving pollen from a flower.
-    private final double flowerBarStowedPosition=0.0;
-    private final double flowerBarGatheringPosition=0.58;
+    private final double flowerBarStowedPosition=0.13;
+    private final double flowerBarGatheringPosition=0.59;
     private double pollenFilteredRPM = 0;
     private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
 
