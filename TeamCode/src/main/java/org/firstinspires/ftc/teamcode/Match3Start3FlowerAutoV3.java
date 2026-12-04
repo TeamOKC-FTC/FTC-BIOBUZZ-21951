@@ -26,13 +26,14 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * After START, switches to our alliance's pipeline and waits up to 10 seconds for our hive
  * to rise (at least 3 of our tags appear).
  *   - Hive rises:       shoot, get pollen at the Start 3 flower (flower bar GATHERING,
- *                       intake on, 3 sec pause in the flower), return to the start
- *                       location, shoot a 2nd time, park.
+ *                       intake on, 2 sec pause in the flower with 4 bar cycles), return to
+ *                       the shoot position, shoot a 2nd time, park. Both shots are taken
+ *                       1 in. off the back wall, turned to 85 deg (steps 10 and 29).
  *   - Hive never rises: skip shooting and the flower, move off the wall and park.
  * Flower bar (servo "flowerBar"): STOWED for the whole auto except GATHERING for the drive
  * into the flower, the pause, and the drive back out.
- * Both flippers open before the flower and stay open after the pollen pick (through
- * backing away and parking). There is no flipper cycling.
+ * Both flippers open before the flower and close after the pollen pick (step 26).
+ * The flippers do not cycle; the flower bar does (FLOWER_BAR_CYCLE_...).
  * Flower coordinates are the same as Match2Start1FlowerAutonomous.
  * At the conclusion of autonomous, saves the final Pinpoint pose into
  * PoseStorage.currentPose so that TeleOp can carry over exact field position.
@@ -76,19 +77,6 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
     private double laucherToRobotCenterX=-9.0;
     private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
 
-    // Gate and flipper positions (same as Match3LimeLightTeleopV3)
-    private final double pollenGateClosed=1.0;
-    private final double pollenGateOpen=0.6;
-    private final double flipperRightStowedPosition=0.75;
-    private final double flipperRightOpenPosition=0.0;
-    private final double flipperLeftStowedPosition=0.8;
-    private final double flipperLeftOpenPosition=0.05;
-
-    // Flower bar positions (same as Match3LimeLightTeleopV3) - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
-    //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
-    //   GATHERING: lowest. Used for retrieving pollen from a flower.
-    private final double flowerBarStowedPosition=0.13;
-    private final double flowerBarGatheringPosition=0.59;
     private double pollenFilteredRPM = 0;
     private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
 
@@ -97,13 +85,41 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
     private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
 
     // =========================================================================================
+    // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
+    //   Values shared with other V3 files must match (Match3LimeLightTeleopV3 is the reference).
+    //   Flower bar: TUNE with Match3FlowerBarTunerV3. Lower servo value = bar higher.
+    // =========================================================================================
+    // Gates and flippers
+    private final double pollenGateClosed=1.0;
+    private final double pollenGateOpen=0.6;
+    private final double flipperRightStowedPosition=0.75;
+    private final double flipperRightOpenPosition=0.0;
+    private final double flipperLeftStowedPosition=0.8;
+    private final double flipperLeftOpenPosition=0.05;
+
+    // Flower bar
+    //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
+    //   GATHERING: lowest. Used for retrieving pollen from a flower.
+    private final double flowerBarStowedPosition=0.14;
+    private final double flowerBarGatheringPosition=0.60;
+
+    // Bar cycling during the flower pause: raise the bar FLOWER_BAR_CYCLE_OFFSET above GATHERING
+    // (lower servo value = higher) and back down, FLOWER_BAR_CYCLE_COUNT times.
+    // TUNE offset and move time with Match3FlowerBarTunerV3.
+    private static final double FLOWER_BAR_CYCLE_OFFSET = 0.03; // how far the bar raises above GATHERING
+    private static final double FLOWER_BAR_CYCLE_MOVE_MS = 200;  // time for each direction (up or down)
+    private static final int    FLOWER_BAR_CYCLE_COUNT = 4;      // number of up+down cycles
+    // ===================================== end SERVO POSITIONS ===============================
+
+    // =========================================================================================
     // FIELD POSITIONS - every point this auto drives to. Edit these on the field.
     //   Pinpoint field inches: (0,0) = field center, +X = right (toward blue), +Y = away from
     //   the audience. Heading 0 = facing +X, + = counter-clockwise. Positions are the ROBOT CENTER.
     //   Listed in the order the robot visits them; (step N) = case number in runAutonomousSequence.
     // =========================================================================================
-    // Start pose (Start 3), 1st shot from here (step 10) and 2nd shot (steps 29-30): front of the
-    // robot touching the back wall, left wheel touching the flower base. Flower center X = -24,
+    // Start pose (Start 3). Both shots (steps 10-11 and 29-30) are taken 1 in. off the wall from
+    // here, turned to 85 deg (shoot position = autoStartY - 1.0, heading 85.0).
+    // At the start pose the front of the robot touches the back wall and the left wheel touches the flower base. Flower center X = -24,
     // base 6 in. wide (AndyMark drawing) -> base edge at -21; robot center 9 in. right of that.
     private double autoStartXInches = -24.0+3.0+9.0; // -12.0 (was -9.5, which assumed the robot sat next to the Y axis)
     private double autoStartYInches =  71.0-9.0;
@@ -662,7 +678,7 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
                     if (skipFlower) jumpToStep(40); else advanceStep(); // 40 = park
                 }
                 break;
-            // ---- Hive rose: shoot from the start location ----
+            // ---- Hive rose: shoot from the shoot position (start pose 1 in. off the wall, 85 deg; step 10) ----
             case 11:
                 // Shoot. RPM is usually already OK, since the shooter has been spinning during the hive wait.
                 if (runShot(nowMs, elapsedInStep)) {
@@ -723,9 +739,21 @@ public class Match3Start3FlowerAutoV3 extends LinearOpMode {
                 break;
 
             case 25:
-                // Pause in the flower (bar GATHERING, intake on)
-                if (elapsedInStep >= FLOWER_GATHER_DWELL_MS) {
-                    advanceStep();
+                // Pause in the flower (bar GATHERING, intake on), cycling the bar up and down
+                // FLOWER_BAR_CYCLE_COUNT times. Half-period 0 = raised, 1 = back at GATHERING, ...
+                // After the last cycle the bar holds GATHERING for the rest of the pause.
+                {
+                    double cycleTotalMs = FLOWER_BAR_CYCLE_COUNT * 2 * FLOWER_BAR_CYCLE_MOVE_MS;
+                    int halfPeriod = (int) (elapsedInStep / FLOWER_BAR_CYCLE_MOVE_MS);
+                    if (elapsedInStep < cycleTotalMs && halfPeriod % 2 == 0) {
+                        flowerBar.setPosition(flowerBarGatheringPosition - FLOWER_BAR_CYCLE_OFFSET);
+                    } else {
+                        flowerBar.setPosition(flowerBarGatheringPosition);
+                    }
+                    if (elapsedInStep >= Math.max(FLOWER_GATHER_DWELL_MS, cycleTotalMs)) {
+                        flowerBar.setPosition(flowerBarGatheringPosition);
+                        advanceStep();
+                    }
                 }
                 break;
 

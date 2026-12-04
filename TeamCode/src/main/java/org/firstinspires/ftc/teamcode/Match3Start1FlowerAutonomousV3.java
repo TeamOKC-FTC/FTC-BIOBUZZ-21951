@@ -66,7 +66,19 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     private double laucherToRobotCenterX=-9.0;
     private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
 
-    // Gate and flipper positions (same as Match3LimeLightTeleopV3)
+    private double pollenFilteredRPM = 0;
+    private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
+
+    // Pinpoint Pod Offsets (in Inches)
+    private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
+    private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
+
+    // =========================================================================================
+    // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
+    //   Values shared with other V3 files must match (Match3LimeLightTeleopV3 is the reference).
+    //   Flower bar: TUNE with Match3FlowerBarTunerV3. Lower servo value = bar higher.
+    // =========================================================================================
+    // Gates and flippers
     private final double pollenGateClosed=1.0;
     private final double pollenGateOpen=0.6;
     private final double flipperRightStowedPosition=0.75;
@@ -74,17 +86,19 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
     private final double flipperLeftStowedPosition=0.8;
     private final double flipperLeftOpenPosition=0.05;
 
-    // Flower bar positions (same as Match3LimeLightTeleopV3) - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
+    // Flower bar
     //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
     //   GATHERING: lowest. Used for retrieving pollen from a flower.
-    private final double flowerBarStowedPosition=0.13;
-    private final double flowerBarGatheringPosition=0.59;
-    private double pollenFilteredRPM = 0;
-    private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
+    private final double flowerBarStowedPosition=0.14;
+    private final double flowerBarGatheringPosition=0.60;
 
-    // Pinpoint Pod Offsets (in Inches)
-    private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
-    private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
+    // Bar cycling during the flower pause: raise the bar FLOWER_BAR_CYCLE_OFFSET above GATHERING
+    // (lower servo value = higher) and back down, FLOWER_BAR_CYCLE_COUNT times.
+    // TUNE offset and move time with Match3FlowerBarTunerV3.
+    private static final double FLOWER_BAR_CYCLE_OFFSET = 0.03; // how far the bar raises above GATHERING
+    private static final double FLOWER_BAR_CYCLE_MOVE_MS = 200;  // time for each direction (up or down)
+    private static final int    FLOWER_BAR_CYCLE_COUNT = 4;      // number of up+down cycles
+    // ===================================== end SERVO POSITIONS ===============================
 
     // =========================================================================================
     // FIELD POSITIONS - every point this auto drives to. Edit these on the field.
@@ -616,9 +630,21 @@ public class Match3Start1FlowerAutonomousV3 extends LinearOpMode {
                 break;
 
             case 8:
-                // Pause in the flower (bar GATHERING, intake on)
-                if (elapsedInStep >= FLOWER_GATHER_DWELL_MS) {
-                    advanceStep();
+                // Pause in the flower (bar GATHERING, intake on), cycling the bar up and down
+                // FLOWER_BAR_CYCLE_COUNT times. Half-period 0 = raised, 1 = back at GATHERING, ...
+                // After the last cycle the bar holds GATHERING for the rest of the pause.
+                {
+                    double cycleTotalMs = FLOWER_BAR_CYCLE_COUNT * 2 * FLOWER_BAR_CYCLE_MOVE_MS;
+                    int halfPeriod = (int) (elapsedInStep / FLOWER_BAR_CYCLE_MOVE_MS);
+                    if (elapsedInStep < cycleTotalMs && halfPeriod % 2 == 0) {
+                        flowerBar.setPosition(flowerBarGatheringPosition - FLOWER_BAR_CYCLE_OFFSET);
+                    } else {
+                        flowerBar.setPosition(flowerBarGatheringPosition);
+                    }
+                    if (elapsedInStep >= Math.max(FLOWER_GATHER_DWELL_MS, cycleTotalMs)) {
+                        flowerBar.setPosition(flowerBarGatheringPosition);
+                        advanceStep();
+                    }
                 }
                 break;
 

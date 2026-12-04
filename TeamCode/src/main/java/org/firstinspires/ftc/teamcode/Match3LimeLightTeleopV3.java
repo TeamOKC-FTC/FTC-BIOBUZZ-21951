@@ -93,6 +93,13 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     private final int BTN_X = 7;
     private final int BTN_B = 8;
     private final int BTN_G2_RIGHT_BUMPER = 10;
+
+    // =========================================================================================
+    // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
+    //   Values shared with other V3 files must match (Match3LimeLightTeleopV3 is the reference).
+    //   Flower bar: TUNE with Match3FlowerBarTunerV3. Lower servo value = bar higher.
+    // =========================================================================================
+    // Gates and flippers
     private final double pollenGateClosed=1.0;
     private final double pollenGateOpen=0.6;
     private final double nectarGateClosed=0.35;
@@ -102,11 +109,13 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
     private final double flipperLeftStowedPosition=0.8;
     private final double flipperLeftOpenPosition=0.05;
 
-    // Flower bar positions - TUNE with Match3FlowerBarTunerV3 (0.5 = placeholder)
+    // Flower bar
     //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
     //   GATHERING: lowest. Used for retrieving pollen from a flower.
-    private final double flowerBarStowedPosition=0.13;
-    private final double flowerBarGatheringPosition=0.59;
+    private final double flowerBarStowedPosition=0.14;
+    private final double flowerBarGatheringPosition=0.60;
+    // ===================================== end SERVO POSITIONS ===============================
+
     private static final int FLOWER_BAR_STOWED = 0;
     private static final int FLOWER_BAR_GATHERING = 1;
     private int flowerBarState = FLOWER_BAR_STOWED;
