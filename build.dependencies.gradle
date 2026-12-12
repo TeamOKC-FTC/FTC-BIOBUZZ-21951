@@ -1,6 +1,7 @@
 repositories {
     mavenCentral()
     maven { url 'https://repo.dairy.foundation/releases/'}
+    maven { url 'https://maven.brott.dev/' } // FTC Dashboard
     google() // Needed for androidx
 }
 
@@ -17,6 +18,11 @@ dependencies {
 
     implementation 'com.pedropathing:revhub:3.0.1'
     implementation 'com.pedropathing:tuning:1.0.1'
+
+    // FTC Dashboard (live graphs in a PC browser): http://192.168.43.1:8080/dash
+    implementation('com.acmerobotics.dashboard:dashboard:0.5.1') {
+        exclude group: 'org.firstinspires.ftc'
+    }
 
     testImplementation 'junit:junit:4.13.2'
 }
