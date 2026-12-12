@@ -1,0 +1,1566 @@
+package org.firstinspires.ftc.teamcode;
+
+import com.acmerobotics.dashboard.FtcDashboard;
+import com.acmerobotics.dashboard.config.Config;
+import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
+import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
+import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.RobotLog;
+
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
+import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
+import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/*
+ * DriveWaypointTunerV3  (Driver Hub: DriveTunerV3)
+ * -----------------------------------------------------------------------------
+ * Tunes the moveToWaypoint() drive settings of the Match3 V3 autos from Pinpoint data.
+ * The move code is a copy of moveToWaypoint() from the V3 autos with the settings read from
+ * the tuner, so tuned values copy straight back into the autos.
+ *
+ * TEST AREA: a 24 in x 72 in strip (e.g. 1 x 3 field tiles). Place the robot at one END of the
+ * strip, centered side to side, facing down the strip, with its back ROBOT_END_MARGIN_IN from the
+ * end line. Every move is planned to keep the robot inside the strip; it aborts if the robot
+ * gets more than FENCE_GRACE_IN outside it. (An 18 x 18 robot's corners stick out ~0.7 in past a
+ * 24 in width while it turns; that is geometry, not an error.)
+ *
+ * Pick MODE in INIT with gamepad1 dpad up/down and TUNE_GROUP with dpad left/right
+ * (or FTC Dashboard Config tab), then press START.
+ *
+ *   MODE 0  POD OFFSET SPIN  - drives to the middle of the strip, sets the Pinpoint pod offsets
+ *           to 0, spins SPIN_TURNS each way, and fits a circle to find where the pods are.
+ *           Then spins again with the new offsets to check them (good: drift < 0.5 in).
+ *           Run this FIRST.
+ *   MODE 1  AUTO TUNE - for each axis in TUNE_GROUP (1 translation, 2 strafe, 3 yaw, 0 = all
+ *           three then a combined check):
+ *        a) MEASURE the robot: power needed to start moving (-> MIN power), speed per power,
+ *           speed-up time and braking (stop distance after power cut).
+ *        b) CALCULATE: MIN power = start-moving power + MIN_POWER_MARGIN. KP = the largest KP
+ *           that can still stop in time (TARGET_DAMPING margin). The first refine run uses the
+ *           current KP; the calculated KP is jumped to only if that run's data agrees
+ *           (clean -> jump up to it, overshoot -> jump down to it).
+ *        c) REFINE: run the test course, look at every move, and change only what the data
+ *           points to:
+ *             overshoot / hunting back and forth  -> lower KP (or undo the last push)
+ *             stalled short of the target          -> raise MIN power
+ *             slow creep at the MIN power floor    -> raise MIN power
+ *             clean                                -> push KP up, then MAX power
+ *           Stops when a clean run has nothing left to push, or after MAX_ITERATIONS.
+ *           Every change and its reason is shown and logged.
+ *   MODE 2  BENCHMARK - every test course once with the current settings; time, overshoot,
+ *           sideways slide and heading wobble per move.
+ *
+ * Motor heat: rests after every run (REST_RATIO x the time it just drove, at least MIN_REST_MS)
+ * and a LONG_REST_MS rest after every LONG_REST_EVERY_DRIVE_S of driving. gamepad1 A skips a rest.
+ * gamepad1 B = ABORT. Use a fully charged battery; voltage is logged.
+ *
+ * Drift control: before every measuring run the robot re-centers itself (closed loop). Before each
+ * long rest it drives to START; the gamepad rumbles and the screen shows ">>> X IS AVAILABLE NOW <<<":
+ * push the robot onto the start marks if needed and press X to reset the Pinpoint to (0,0,0).
+ * Between pod-spin directions you may push the robot back to the middle. After any rest where
+ * hands may be on the robot, it waits for A, then counts down "HANDS OFF" 3 s before moving.
+ *
+ * Logs: /sdcard/FIRST/DriveTuner_<date>_<time>.csv  (every loop) and ..._best.txt (results),
+ *       a new pair for every START.
+ * Progress: /sdcard/FIRST/DriveTuner_progress.txt is rewritten after every step (pod offsets,
+ *       each measurement, each refine run, each benchmark). At INIT it is loaded (gamepad1 Y =
+ *       ignore it and start fresh) and the screen shows what is done and which MODE/group is next.
+ *       After a crash just pick that MODE/group and START: saved measurements are reused and
+ *       refining continues from the last saved values.
+ * -----------------------------------------------------------------------------
+ */
+@Config
+@Autonomous(name = "DriveTunerV3", group = "Tuning")
+public class DriveWaypointTunerV3 extends LinearOpMode {
+
+    // ---------------- Mode ----------------
+    public static int MODE = 0;          // 0 pod offset spin, 1 auto tune, 2 benchmark
+    public static int TUNE_GROUP = 1;    // 0 all, 1 translation, 2 strafe, 3 yaw
+    public static boolean SKIP_MEASURE = false; // true = refine from the current values, never measure
+    // Progress is saved to /sdcard/FIRST/DriveTuner_progress.txt after every step (values, pod
+    // offsets, measurements, what is done). USE_SAVED_PROGRESS loads it at INIT (gamepad1 Y toggles).
+    public static boolean USE_SAVED_PROGRESS = true;
+    public static boolean REUSE_SAVED_MEASUREMENT = true; // skip measuring an axis that already has one saved
+
+    // ---------------- Test area and robot size ----------------
+    public static double LANE_LENGTH_IN = 72.0;
+    public static double LANE_WIDTH_IN = 24.0;
+    public static double ROBOT_LENGTH_IN = 18.0;
+    public static double ROBOT_WIDTH_IN = 18.0;
+    public static double ROBOT_END_MARGIN_IN = 1.5;  // start gap behind the robot, and the planning margin
+    public static double FENCE_GRACE_IN = 2.0;       // abort if the robot is this far outside the strip
+
+    // ---------------- Pinpoint pod offsets (same as the autos) ----------------
+    public static double X_POD_OFFSET_IN = -3.600;              // + is left of robot center
+    public static double Y_POD_OFFSET_IN = -(17.0 / 2.0 - 2.0); // + is forward of robot center
+
+    // ---------------- Pod offset spin ----------------
+    public static double SPIN_POWER = 0.35;
+    public static double SPIN_TURNS = 5.0;
+    public static double SPIN_SKIP_TURNS = 0.5;
+    public static double VERIFY_TURNS = 2.0;
+
+    // ---------------- Drive settings: start values (copied from the V3 autos) ----------------
+    public static double AXIAL_KP = 0.027;
+    public static double AXIAL_MIN_POWER = 0.15;
+    public static double AXIAL_MAX_POWER = 0.6;
+    public static double STRAFE_KP = 0.035;
+    public static double STRAFE_MIN_POWER = 0.22;
+    public static double STRAFE_MAX_POWER = 0.6;
+    public static double HEADING_KP = 1.43;
+    public static double MIN_TURN_POWER = 0.17;
+    public static double MAX_TURN_POWER = 0.6;
+    public static double ZERO_POWER_BAND_FRACTION = 0.5;   // not tuned
+    public static double MAX_POWER_LIMIT = 1.0;            // the tuner never sets a MAX above this
+
+    // "Done" definition (not tuned): same as the autos' precise moves
+    public static boolean PRECISE = true;  // true = 1.0 in / 1.5 deg, false = 1.5 in / 2.0 deg
+    public static double STOP_VEL_IN_PER_SEC = 2.5;
+    public static double STOP_ANG_VEL_DEG_PER_SEC = 8.0;
+    public static double SETTLE_DWELL_MS = 150;
+    public static double MOVE_TIMEOUT_MS = 6000;
+
+    // ---------------- Measuring (system ID) ----------------
+    public static double RAMP_POWER_PER_SEC = 0.15;  // slow ramp to find the power that starts motion
+    public static double RAMP_MOVE_IN_PER_SEC = 1.0; // "moving" for the ramp
+    public static double RAMP_MOVE_DEG_PER_SEC = 10.0;
+    public static String ID_POWERS = "0.3,0.5,0.7,0.9"; // speed runs (MAX_POWER_LIMIT is added)
+    public static double ID_MAX_RUN_S = 2.5;
+    public static double BRAKE_DECEL_GUESS = 120.0;    // in/s^2, used to plan the first cut-off only
+    public static double TARGET_DAMPING = 0.9;         // 1.0 = no overshoot in theory, lower = faster/riskier
+    public static double LOOP_DELAY_S = 0.03;          // control loop + sensor delay
+    public static double MIN_POWER_MARGIN = 0.02;      // MIN power = start-moving power + this
+
+    // ---------------- Refining ----------------
+    public static int MAX_ITERATIONS = 10;
+    public static double KP_PUSH = 1.12;          // clean run: KP x this
+    public static double KP_CUT = 0.85;           // overshoot: KP x this (x KP_CUT^2 if overshoot > 2x limit)
+    public static double MIN_POWER_STEP = 0.02;
+    public static double MAX_POWER_STEP = 0.10;
+    public static double CREEP_ZONE_IN = 3.0;      // "creep" = time from this close to done
+    public static double CREEP_ZONE_DEG = 6.0;
+    public static double CREEP_LIMIT_MS = 500;
+    public static double CAP_FRACTION_TO_PUSH_MAX = 0.25; // long moves spend this much time at MAX -> try more MAX
+
+    // ---------------- Test courses ----------------
+    public static double SHORT_IN = 14.0;
+    public static double LONG_IN = 48.0;          // trimmed to fit the strip
+    public static double STRAFE_SHORT_IN = 8.0;
+    public static double STRAFE_LONG_IN = 24.0;   // trimmed to fit the strip
+    public static double TURN_SHORT_DEG = 45.0;
+    public static double TURN_LONG_DEG = 135.0;
+    public static double PAUSE_BETWEEN_MOVES_MS = 250;
+
+    // ---------------- Stability limits ----------------
+    public static double MAX_OVERSHOOT_IN = 0.75;
+    public static double MAX_TURN_OVERSHOOT_DEG = 3.0;
+    public static double MAX_CROSS_TRACK_IN = 2.0;
+    public static double MAX_HEADING_WOBBLE_DEG = 5.0;
+
+    // ---------------- Motor cool-down rests ----------------
+    public static double REST_RATIO = 1.0;
+    public static double MIN_REST_MS = 3000;
+    public static double LONG_REST_EVERY_DRIVE_S = 180;
+    public static double LONG_REST_MS = 60000;
+
+    // ---------------- Parameter table ----------------
+    private static final int P_AXIAL_KP = 0, P_AXIAL_MIN = 1, P_AXIAL_MAX = 2,
+            P_STRAFE_KP = 3, P_STRAFE_MIN = 4, P_STRAFE_MAX = 5,
+            P_HEADING_KP = 6, P_TURN_MIN = 7, P_TURN_MAX = 8, P_ZERO_BAND = 9, N_PARAMS = 10;
+    private static final String[] PARAM_NAMES = {
+            "AXIAL_KP", "AXIAL_MIN_POWER", "AXIAL_MAX_POWER",
+            "STRAFE_KP", "STRAFE_MIN_POWER", "STRAFE_MAX_POWER",
+            "HEADING_KP", "MIN_TURN_POWER", "MAX_TURN_POWER", "ZERO_POWER_BAND_FRACTION"};
+    private static final double[] PARAM_MIN = {0.010, 0.04, 0.30, 0.010, 0.04, 0.30, 0.30, 0.04, 0.30, 0.10};
+    private static final double[] PARAM_MAX = {0.200, 0.40, 1.00, 0.250, 0.45, 1.00, 8.00, 0.35, 1.00, 0.90};
+
+    // Axis = 0 forward, 1 strafe, 2 yaw. Index of KP / MIN / MAX for each axis.
+    private static final String[] AXIS_NAMES = {"translation", "strafe", "yaw"};
+    private static final int[] AXIS_KP = {P_AXIAL_KP, P_STRAFE_KP, P_HEADING_KP};
+    private static final int[] AXIS_MIN = {P_AXIAL_MIN, P_STRAFE_MIN, P_TURN_MIN};
+    private static final int[] AXIS_MAX = {P_AXIAL_MAX, P_STRAFE_MAX, P_TURN_MAX};
+
+    private final double[] p = new double[N_PARAMS];      // values the move code uses right now
+    private final double[] start = new double[N_PARAMS];  // values at START
+
+    // ---------------- Hardware ----------------
+    private DcMotor frontLeftDrive, backLeftDrive, frontRightDrive, backRightDrive;
+    private GoBildaPinpointDriver pinpoint;
+    private VoltageSensor battery;
+    private final ElapsedTime runtime = new ElapsedTime();
+    private MultipleTelemetry tm;
+
+    // ---------------- State ----------------
+    private BufferedWriter log = null;
+    private String stamp;
+    private String phase = "";
+    private int moveIndex = 0;
+    private boolean aborted = false;
+    private boolean fenceOn = true;
+    private double brakeDecelEst;
+    private boolean brakeMeasured = false;
+    private final double[] calcKp = {Double.NaN, Double.NaN, Double.NaN};
+    private final double[] measuredKs = {Double.NaN, Double.NaN, Double.NaN};
+    private final StringBuilder report = new StringBuilder();
+    private String lastChangeText = "";
+
+    private static final String[] MODE_NAMES = {"POD OFFSET SPIN", "AUTO TUNE", "BENCHMARK"};
+    private static final String[] GROUP_NAMES = {"all", "translation", "strafe", "yaw"};
+
+    /** What one move did. "Primary" = the axis the move is mostly about (in or deg). */
+    private static class MoveResult {
+        int axis;                 // 0 forward, 1 strafe, 2 yaw
+        double timeMs, overshoot, crossTrackIn, turnOvershootDeg, headingWobbleDeg, voltage;
+        double creepMs, floorFractionInCreep, stallMs, capFraction;
+        int crossings;            // primary error changed sign (hunting)
+        boolean timedOut;
+    }
+
+    // =====================================================================================
+    // Lane geometry (field x = down the strip, y = left; (0,0,0) = start pose)
+    // =====================================================================================
+    private double halfL() { return ROBOT_LENGTH_IN / 2; }
+    private double halfW() { return ROBOT_WIDTH_IN / 2; }
+    private double startU() { return halfL() + ROBOT_END_MARGIN_IN; }  // robot center from the start line
+    private double turnRadius() { return Math.hypot(halfL(), halfW()); }
+    private double extX(double hDeg) {
+        double h = Math.toRadians(hDeg);
+        return halfL() * Math.abs(Math.cos(h)) + halfW() * Math.abs(Math.sin(h));
+    }
+    private double extY(double hDeg) {
+        double h = Math.toRadians(hDeg);
+        return halfL() * Math.abs(Math.sin(h)) + halfW() * Math.abs(Math.cos(h));
+    }
+    /** Lowest / highest robot-center x at this heading, with the planning margin. */
+    private double xLow(double hDeg) { return -startU() + extX(hDeg) + ROBOT_END_MARGIN_IN; }
+    private double xHigh(double hDeg) { return LANE_LENGTH_IN - startU() - extX(hDeg) - ROBOT_END_MARGIN_IN; }
+    /** Range of x where the robot can turn in place. */
+    private double turnXLow() { return -startU() + turnRadius() + ROBOT_END_MARGIN_IN; }
+    private double turnXHigh() { return LANE_LENGTH_IN - startU() - turnRadius() - ROBOT_END_MARGIN_IN; }
+    private double centerX() { return LANE_LENGTH_IN / 2 - startU(); }
+
+    private boolean insideLane(double x, double y, double hRad) {
+        double hDeg = Math.toDegrees(hRad);
+        double ex = extX(hDeg), ey = extY(hDeg);
+        return x - ex >= -startU() - FENCE_GRACE_IN
+                && x + ex <= LANE_LENGTH_IN - startU() + FENCE_GRACE_IN
+                && Math.abs(y) + ey <= LANE_WIDTH_IN / 2 + FENCE_GRACE_IN;
+    }
+
+    // =====================================================================================
+    // Main
+    // =====================================================================================
+    @Override
+    public void runOpMode() {
+        tm = new MultipleTelemetry(telemetry, FtcDashboard.getInstance().getTelemetry());
+
+        frontRightDrive = hardwareMap.get(DcMotor.class, "rightFront");
+        frontLeftDrive = hardwareMap.get(DcMotor.class, "leftFront");
+        backRightDrive = hardwareMap.get(DcMotor.class, "rightRear");
+        backLeftDrive = hardwareMap.get(DcMotor.class, "leftRear");
+        frontLeftDrive.setDirection(DcMotor.Direction.REVERSE);
+        backLeftDrive.setDirection(DcMotor.Direction.REVERSE);
+        frontRightDrive.setDirection(DcMotor.Direction.FORWARD);
+        backRightDrive.setDirection(DcMotor.Direction.FORWARD);
+        for (DcMotor m : new DcMotor[]{frontLeftDrive, backLeftDrive, frontRightDrive, backRightDrive}) {
+            m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        }
+        battery = hardwareMap.voltageSensor.iterator().next();
+        pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
+
+        // Values before any saved progress is loaded (Y in INIT switches between the two)
+        double[] beforeLoad = currentStaticValues();
+        if (USE_SAVED_PROGRESS) loadProgress();
+
+        boolean lastUp = false, lastDown = false, lastL = false, lastR = false, lastY = false;
+        while (!isStarted() && !isStopRequested()) {
+            if (gamepad1.y && !lastY) {
+                USE_SAVED_PROGRESS = !USE_SAVED_PROGRESS;
+                if (USE_SAVED_PROGRESS) {
+                    loadProgress();
+                } else {
+                    setStaticValues(beforeLoad);
+                    clearProgressState();
+                }
+            }
+            lastY = gamepad1.y;
+            if (gamepad1.dpad_up && !lastUp) MODE = (MODE + 2) % 3;
+            if (gamepad1.dpad_down && !lastDown) MODE = (MODE + 1) % 3;
+            if (gamepad1.dpad_left && !lastL) TUNE_GROUP = (TUNE_GROUP + 3) % 4;
+            if (gamepad1.dpad_right && !lastR) TUNE_GROUP = (TUNE_GROUP + 1) % 4;
+            lastUp = gamepad1.dpad_up; lastDown = gamepad1.dpad_down;
+            lastL = gamepad1.dpad_left; lastR = gamepad1.dpad_right;
+            MODE = Math.max(0, Math.min(2, MODE));
+            TUNE_GROUP = Math.max(0, Math.min(3, TUNE_GROUP));
+            tm.addData("MODE (dpad up/down)", MODE + " " + MODE_NAMES[MODE]);
+            tm.addData("TUNE_GROUP (dpad left/right)", TUNE_GROUP + " " + GROUP_NAMES[TUNE_GROUP]);
+            tm.addLine(String.format(Locale.US,
+                    "Robot at one END of the %.0f x %.0f in strip, centered, facing down it, back %.1f in from the end line.",
+                    LANE_WIDTH_IN, LANE_LENGTH_IN, ROBOT_END_MARGIN_IN));
+            tm.addLine("B = abort while running, A = skip a rest.");
+            tm.addData("Saved progress (Y toggles)", USE_SAVED_PROGRESS ? progressStatus() : "OFF - using dashboard/code values, fresh start");
+            tm.addData("Battery", "%.2f V", battery.getVoltage());
+            tm.update();
+            sleep(50);
+        }
+        if (isStopRequested()) return;
+
+        loadStartValues();
+        brakeDecelEst = BRAKE_DECEL_GUESS;
+        openLog();
+        runtime.reset();
+        initPinpoint(X_POD_OFFSET_IN, Y_POD_OFFSET_IN, 0, 0, 0);
+
+        if (MODE == 0) {
+            runPodOffsetSpin();
+        } else if (MODE == 1) {
+            runAutoTune();
+        } else {
+            runBenchmark();
+        }
+
+        stopDrive();
+        if (MODE != 0) report.append(valuesText());
+        closeLog();
+        writeResultFile();
+        while (opModeIsActive()) {
+            tm.addLine(aborted ? "ABORTED - results so far:" : "DONE");
+            tm.addLine(report.toString());
+            tm.update();
+            sleep(200);
+        }
+    }
+
+    // =====================================================================================
+    // MODE 0: Pinpoint pod offsets from spinning in place
+    // =====================================================================================
+    private void runPodOffsetSpin() {
+        phase = "to spin spot";
+        if (!gotoPose(centerX(), 0, 0)) return;
+        rest("before spin", MIN_REST_MS);
+        if (aborted) return;
+
+        fenceOn = false; // with zero offsets the reported position is the pod point, not the center
+        initPinpoint(0.0, 0.0, centerX(), 0, 0);
+        double sumF = 0, sumL = 0;
+        int dirs = 0;
+        for (int dir : new int[]{+1, -1}) {
+            double[] d = spinAndFit(dir, SPIN_TURNS, true);
+            if (d == null) break;
+            sumF += d[0]; sumL += d[1]; dirs++;
+            report.append(String.format(Locale.US, "%s: pods at forward %.2f in, left %.2f in (circle r %.2f, fit rms %.2f)\n",
+                    dir > 0 ? "CCW" : "CW", d[0], d[1], d[2], d[3]));
+            // The fit only uses the circle's shape, so moving the robot back by hand is fine here
+            rest("between spin directions", Math.max(MIN_REST_MS, REST_RATIO * SPIN_TURNS * 1500), REST_ADJUST);
+            if (aborted) break;
+        }
+        if (dirs == 0 || aborted) return;
+        double newX = sumL / dirs;   // X pod offset = sideways position of the forward pod (+ left)
+        double newY = sumF / dirs;   // Y pod offset = forward position of the sideways pod (+ forward)
+        report.append(String.format(Locale.US, "NEW  xPodOffsetInches = %.3f;  yPodOffsetInches = %.3f;\n", newX, newY));
+        report.append(String.format(Locale.US, "OLD  xPodOffsetInches = %.3f;  yPodOffsetInches = %.3f;\n", X_POD_OFFSET_IN, Y_POD_OFFSET_IN));
+
+        initPinpoint(newX, newY, centerX(), 0, 0);
+        double[] v = spinAndFit(+1, VERIFY_TURNS, false);
+        fenceOn = true;
+        if (v != null) {
+            report.append(String.format(Locale.US, "VERIFY with new offsets: max drift %.2f in (good < 0.5)\n", v[4]));
+            X_POD_OFFSET_IN = newX;
+            Y_POD_OFFSET_IN = newY;
+            report.append("Dashboard X/Y_POD_OFFSET_IN updated and saved. Copy NEW values into every auto.\n");
+            podsDone = true;
+            saveProgress("pod offsets");
+        }
+    }
+
+    /** Spins dir (+1 CCW) for turns. Returns {forward, left, radius, rms, maxDrift} or null if aborted. */
+    private double[] spinAndFit(int dir, double turns, boolean fit) {
+        phase = (fit ? "spin " : "verify ") + (dir > 0 ? "CCW" : "CW");
+        int max = 20000;
+        double[] xs = new double[max], ys = new double[max], hs = new double[max];
+        int n = 0;
+        pinpoint.update();
+        Pose2D p0 = pinpoint.getPosition();
+        double x0 = p0.getX(DistanceUnit.INCH), y0 = p0.getY(DistanceUnit.INCH);
+        double lastH = p0.getHeading(AngleUnit.RADIANS), turned = 0, maxDrift = 0;
+        double t0 = runtime.milliseconds();
+        while (opModeIsActive() && !checkAbort()) {
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double h = pose.getHeading(AngleUnit.RADIANS);
+            turned += AngleUnit.normalizeRadians(h - lastH);
+            lastH = h;
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH);
+            maxDrift = Math.max(maxDrift, Math.hypot(x - x0, y - y0));
+            if (Math.abs(turned) >= turns * 2 * Math.PI) break;
+            setDrive(0, 0, dir * SPIN_POWER);
+            if (Math.abs(turned) > SPIN_SKIP_TURNS * 2 * Math.PI && n < max) {
+                xs[n] = x; ys[n] = y; hs[n] = h; n++;
+            }
+            logLoop(0, 0, 0, x, y, h, 0, 0, dir * SPIN_POWER);
+            tm.addData("Spin", "%s  %.2f of %.1f turns", phase, Math.abs(turned) / (2 * Math.PI), turns);
+            tm.addData("Drift from start", "%.2f in", maxDrift);
+            tm.update();
+        }
+        stopDrive();
+        countDriving(runtime.milliseconds() - t0);
+        if (aborted || !opModeIsActive()) return null;
+        if (!fit || n < 20) return new double[]{0, 0, 0, 0, maxDrift};
+
+        // Kasa circle fit: x^2 + y^2 + D x + E y + F = 0
+        double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
+        for (int i = 0; i < n; i++) {
+            double x = xs[i], y = ys[i], z = x * x + y * y;
+            sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+            sz += z; sxz += x * z; syz += y * z;
+        }
+        double[] sol = solve3(new double[][]{{sxx, sxy, sx}, {sxy, syy, sy}, {sx, sy, n}}, new double[]{-sxz, -syz, -sz});
+        if (sol == null) return new double[]{0, 0, 0, 0, maxDrift};
+        double cx = -sol[0] / 2, cy = -sol[1] / 2;
+        double r = Math.sqrt(Math.max(0, cx * cx + cy * cy - sol[2]));
+        double sf = 0, sl = 0, sres = 0;
+        for (int i = 0; i < n; i++) {
+            double dx = xs[i] - cx, dy = ys[i] - cy, c = Math.cos(hs[i]), s = Math.sin(hs[i]);
+            sf += dx * c + dy * s;
+            sl += -dx * s + dy * c;
+            double e = Math.hypot(dx, dy) - r;
+            sres += e * e;
+        }
+        return new double[]{sf / n, sl / n, r, Math.sqrt(sres / n), maxDrift};
+    }
+
+    private static double[] solve3(double[][] a, double[] b) {
+        double det = det3(a);
+        if (Math.abs(det) < 1e-9) return null;
+        double[] x = new double[3];
+        for (int c = 0; c < 3; c++) {
+            double[][] m = new double[3][3];
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) m[i][j] = (j == c) ? b[i] : a[i][j];
+            x[c] = det3(m) / det;
+        }
+        return x;
+    }
+
+    private static double det3(double[][] m) {
+        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    }
+
+    // =====================================================================================
+    // MODE 1: measure, calculate, refine
+    // =====================================================================================
+    private void runAutoTune() {
+        int[] axes = TUNE_GROUP == 0 ? new int[]{0, 1, 2} : new int[]{TUNE_GROUP - 1};
+        for (int axis : axes) {
+            if (aborted || !opModeIsActive()) break;
+            report.append("=== ").append(AXIS_NAMES[axis].toUpperCase(Locale.US)).append(" ===\n");
+            boolean haveSaved = !Double.isNaN(calcKp[axis]);
+            if (SKIP_MEASURE) {
+                report.append("Measuring skipped (SKIP_MEASURE).\n");
+            } else if (haveSaved && REUSE_SAVED_MEASUREMENT) {
+                report.append(String.format(Locale.US, "Using the saved measurement: start-moving power %.3f, calculated KP %.4f\n",
+                        measuredKs[axis], calcKp[axis]));
+            } else {
+                measureAxis(axis);
+            }
+            if (aborted || !opModeIsActive()) break;
+            refineAxis(axis);
+            publishToDashboard();
+            if (!aborted && opModeIsActive()) {
+                refinedDone[axis] = true;
+                saveProgress("refined " + AXIS_NAMES[axis]);
+            }
+        }
+        if (TUNE_GROUP == 0 && !aborted && opModeIsActive()) {
+            report.append("=== COMBINED CHECK (move + turn together) ===\n");
+            List<MoveResult> rs = runCourse(3, "combined check");
+            reportCourse(rs);
+        }
+        gotoPose(0, 0, 0); // home
+    }
+
+    // ---------- a) measure ----------
+    private void measureAxis(int axis) {
+        double heading = (axis == 1) ? 90 : 0;
+        // Setup position: translation/strafe start at the low end of the strip, yaw in the middle
+        phase = "measure " + AXIS_NAMES[axis] + ": setup";
+        if (axis == 2) {
+            if (!gotoPose(centerX(), 0, 0)) return;
+        } else {
+            if (!gotoPose(xLow(heading), 0, heading)) return;
+        }
+        rest("before measuring", MIN_REST_MS);
+
+        // 1. Power that starts motion (both directions)
+        double kS = 0;
+        int nS = 0;
+        for (int dir : new int[]{+1, -1}) {
+            if (aborted || !recenter(axis, heading)) return;
+            double ks = rampToMove(axis, dir, heading);
+            if (ks > 0) { kS += ks; nS++; }
+            pauseMs(500);
+        }
+        if (nS == 0) {
+            report.append("Could not find the start-moving power (ramp hit 0.5). Measuring stopped.\n");
+            return;
+        }
+        kS /= nS;
+        report.append(String.format(Locale.US, "Start-moving power: %.3f\n", kS));
+
+        // 2. Speed runs at several powers, braking measured after each
+        List<Double> powers = new ArrayList<>();
+        for (String s : ID_POWERS.split(",")) {
+            try {
+                double v = Double.parseDouble(s.trim());
+                if (v > kS + 0.05 && v < MAX_POWER_LIMIT) powers.add(v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        powers.add(MAX_POWER_LIMIT);
+        double sumPV = 0, sumP = 0, sumV = 0, sumPP = 0;
+        int nPlateau = 0;
+        double tauASum = 0; int tauAN = 0;
+        double tauBSum = 0; int tauBN = 0;
+        double bestV = 0, bestP = 0;
+        for (double pw : powers) {
+            if (aborted || !opModeIsActive()) return;
+            if (!recenter(axis, heading)) return;
+            double[] r = speedRun(axis, pw, heading);
+            if (r == null) return;
+            // r = {plateau 0/1, vPlateau, tauAccel, vCut, stopDist, stopTime}
+            String line = String.format(Locale.US, "  power %.2f: %s %.1f %s, speed-up %s, stop in %.2f %s (%.0f ms)",
+                    pw, r[0] > 0 ? "top speed" : "reached (strip end)", r[3], axis == 2 ? "deg/s" : "in/s",
+                    r[2] > 0 ? String.format(Locale.US, "%.0f ms", r[2] * 1000) : "n/a", r[4], axis == 2 ? "deg" : "in", r[5] * 1000);
+            report.append(line).append("\n");
+            writeLogLine("# " + line);
+            if (r[0] > 0) {
+                sumPV += pw * r[1]; sumP += pw; sumV += r[1]; sumPP += pw * pw; nPlateau++;
+                if (r[2] > 0) { tauASum += r[2]; tauAN++; }
+            }
+            if (r[3] > bestV) { bestV = r[3]; bestP = pw; }
+            if (r[3] > 0.3 * bestV && r[3] > 3 && r[4] > 0.05) {
+                tauBSum += r[4] / r[3];  // first-order stop: distance = speed x time constant
+                tauBN++;
+                if (axis != 2) {
+                    // Plan later cut-offs from the weakest braking measured so far (x0.8 margin)
+                    double a = 0.8 * r[3] * r[3] / (2 * r[4]);
+                    brakeDecelEst = brakeMeasured ? Math.min(brakeDecelEst, a) : a;
+                    brakeMeasured = true;
+                }
+            }
+            restAfterDriving(0);
+        }
+
+        // 3. Fit speed = kV x (power - kSd)
+        double kV;
+        if (nPlateau >= 2) {
+            double den = nPlateau * sumPP - sumP * sumP;
+            kV = Math.abs(den) > 1e-9 ? (nPlateau * sumPV - sumP * sumV) / den : 0;
+        } else {
+            kV = bestP > kS ? bestV / (bestP - kS) : 0;
+        }
+        if (kV <= 0 || tauBN == 0) {
+            report.append("Measuring gave no usable speed/braking data; KP not calculated.\n");
+            return;
+        }
+        double tauB = tauBSum / tauBN;
+        double tauA = tauAN > 0 ? tauASum / tauAN : 0;
+        double tEff = tauB + LOOP_DELAY_S;
+        // Closed loop: tEff*e'' + e' + K e = 0 with K = kV*KP. Damping = 1/(2*sqrt(K*tEff)).
+        double kVunit = axis == 2 ? Math.toRadians(kV) : kV;   // heading KP is power per radian
+        double kp = 1.0 / (4 * TARGET_DAMPING * TARGET_DAMPING * tEff * kVunit);
+
+        int ik = AXIS_KP[axis], imn = AXIS_MIN[axis];
+        double oldMin = p[imn];
+        calcKp[axis] = clamp(ik, kp);
+        p[imn] = clamp(imn, kS + MIN_POWER_MARGIN);   // MIN comes straight from the measurement
+        measuredKs[axis] = kS;
+        report.append(String.format(Locale.US,
+                "Measured: %.1f %s per power, speed-up %.0f ms, braking time constant %.0f ms\n",
+                kV, axis == 2 ? "deg/s" : "in/s", tauA * 1000, tauB * 1000));
+        report.append(String.format(Locale.US,
+                "Calculated: %s %.4f (now %.4f; used after the first run only if the data agrees), %s %.3f -> %.3f\n",
+                PARAM_NAMES[ik], calcKp[axis], p[ik], PARAM_NAMES[imn], oldMin, p[imn]));
+        publishToDashboard();
+        saveProgress("measured " + AXIS_NAMES[axis]);
+    }
+
+    /** Ramps power slowly until the robot moves. Returns that power, or -1. */
+    private double rampToMove(int axis, int dir, double headingDeg) {
+        phase = "measure " + AXIS_NAMES[axis] + ": start-moving ramp " + (dir > 0 ? "+" : "-");
+        double t0 = runtime.milliseconds();
+        double found = -1;
+        while (opModeIsActive() && !checkAbort()) {
+            double pw = (runtime.milliseconds() - t0) / 1000 * RAMP_POWER_PER_SEC;
+            if (pw > 0.5) break;
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH), h = pose.getHeading(AngleUnit.RADIANS);
+            if (!fenceOk(x, y, h)) break;
+            double sp = axisSpeed(axis, h);
+            boolean moving = axis == 2 ? Math.abs(Math.toDegrees(sp)) > RAMP_MOVE_DEG_PER_SEC
+                    : Math.abs(sp) > RAMP_MOVE_IN_PER_SEC;
+            if (moving) { found = pw; break; }
+            double sign = (axis == 2) ? dir : dir * fieldXSign(axis, h);
+            driveAxis(axis, sign * pw, x, y, h, headingDeg, false);
+            tm.addData("Phase", phase);
+            tm.addData("Power", "%.3f", pw);
+            tm.update();
+        }
+        stopDrive();
+        countDriving(runtime.milliseconds() - t0);
+        return found;
+    }
+
+    /**
+     * Drives one axis at power pw until top speed (or the strip end / time limit), then cuts power
+     * and measures the stop. Returns {plateau, vPlateau, tauAccel s, vCut, stopDist, stopTime s}.
+     * Translation and strafe runs go toward the far end of the strip.
+     */
+    private double[] speedRun(int axis, double pw, double headingDeg) {
+        pinpoint.update();
+        Pose2D p0 = pinpoint.getPosition();
+        double xStart = p0.getX(DistanceUnit.INCH);
+        int dir = 1; // field direction along x (translation/strafe) or turn direction (yaw)
+        if (axis != 2) dir = (xStart < (xLow(headingDeg) + xHigh(headingDeg)) / 2) ? 1 : -1;
+        phase = String.format(Locale.US, "measure %s: speed run %.2f", AXIS_NAMES[axis], pw);
+
+        double t0 = runtime.milliseconds();
+        double vMax = 0, tau63 = -1;
+        boolean plateau = false;
+        double[] hist = new double[200];
+        double[] histT = new double[200];
+        int hn = 0;
+        double vCut = 0, posCut = 0;
+        double lastHCut = 0;
+        while (opModeIsActive() && !checkAbort()) {
+            double now = runtime.milliseconds(), t = (now - t0) / 1000;
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH), h = pose.getHeading(AngleUnit.RADIANS);
+            if (!fenceOk(x, y, h)) return null;
+            double v = Math.abs(axisSpeed(axis, h));  // in/s or rad/s
+            double vUnits = axis == 2 ? Math.toDegrees(v) : v;
+            vMax = Math.max(vMax, vUnits);
+            if (hn < hist.length) { hist[hn] = vUnits; histT[hn] = t; hn++; }
+
+            // Plateau: speed changed < 3% over the last 150 ms, after 0.25 s
+            if (t > 0.25 && hn > 2) {
+                int j = hn - 1;
+                while (j > 0 && t - histT[j] < 0.15) j--;
+                if (Math.abs(vUnits - hist[j]) < 0.03 * Math.max(vUnits, 1)) plateau = true;
+            }
+            boolean cut = plateau || t > ID_MAX_RUN_S;
+            if (axis != 2) {
+                double remaining = dir > 0 ? xHigh(headingDeg) - x : x - xLow(headingDeg);
+                double stopNeed = v * v / (2 * brakeDecelEst) + v * (LOOP_DELAY_S + 0.03) + 1.0;
+                if (remaining <= stopNeed) cut = true;
+                posCut = x;
+            } else {
+                posCut = h;
+            }
+            if (cut) {
+                vCut = vUnits;
+                lastHCut = h;
+                break;
+            }
+            double sign = (axis == 2) ? dir : dir * fieldXSign(axis, h);
+            driveAxis(axis, sign * pw, x, y, h, headingDeg, axis == 2);
+            logLoop(0, 0, headingDeg, x, y, h, axis == 0 ? sign * pw : 0, axis == 1 ? sign * pw : 0, axis == 2 ? sign * pw : 0);
+            tm.addData("Phase", phase);
+            tm.addData("Speed", "%.1f %s", vUnits, axis == 2 ? "deg/s" : "in/s");
+            tm.update();
+        }
+        if (aborted || !opModeIsActive()) { stopDrive(); return null; }
+        double vTop = vCut;
+        if (plateau) {
+            for (int i = 0; i < hn; i++) {
+                if (hist[i] >= 0.632 * vTop) { tau63 = histT[i]; break; }
+            }
+        }
+
+        // Brake: power 0 (BRAKE mode), measure the stop
+        stopDrive();
+        double tCut = runtime.milliseconds();
+        double stopDist = 0;
+        double lastH = lastHCut;
+        double turnedAfter = 0;
+        while (opModeIsActive() && !checkAbort()) {
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH), h = pose.getHeading(AngleUnit.RADIANS);
+            if (!fenceOk(x, y, h)) return null;
+            if (axis == 2) {
+                turnedAfter += Math.abs(AngleUnit.normalizeRadians(h - lastH));
+                lastH = h;
+                stopDist = Math.toDegrees(turnedAfter);
+            } else {
+                stopDist = Math.abs(x - posCut);
+            }
+            double v = Math.abs(axisSpeed(axis, h));
+            boolean stopped = axis == 2 ? Math.toDegrees(v) < 3 : v < 0.5;
+            if (stopped || runtime.milliseconds() - tCut > 1500) break;
+            logLoop(0, 0, headingDeg, x, y, h, 0, 0, 0);
+        }
+        double stopTime = (runtime.milliseconds() - tCut) / 1000;
+        countDriving(runtime.milliseconds() - t0);
+        pauseMs(300);
+        return new double[]{plateau ? 1 : 0, vTop, tau63, vCut, stopDist, stopTime};
+    }
+
+    /** Signed speed along the axis: in/s for forward/strafe (robot frame), rad/s for yaw. */
+    private double axisSpeed(int axis, double h) {
+        if (axis == 2) return pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
+        double vx = pinpoint.getVelX(DistanceUnit.INCH), vy = pinpoint.getVelY(DistanceUnit.INCH);
+        return axis == 0 ? vx * Math.cos(h) + vy * Math.sin(h) : -vx * Math.sin(h) + vy * Math.cos(h);
+    }
+
+    /** +1 if positive power on this axis moves the robot toward +x, else -1. */
+    private double fieldXSign(int axis, double h) {
+        double ax = axis == 0 ? Math.cos(h) : -Math.sin(h);
+        return ax >= 0 ? 1 : -1;
+    }
+
+    /**
+     * Applies a test power on one axis and holds the others (y = 0, heading, and x for yaw runs)
+     * with small corrections, so the robot stays in the strip.
+     */
+    private void driveAxis(int axis, double power, double x, double y, double h, double headingDeg, boolean holdX) {
+        double exField = holdX ? (centerX() - x) : 0;
+        double eyField = -y;
+        double eAx = exField * Math.cos(h) + eyField * Math.sin(h);
+        double eSt = -exField * Math.sin(h) + eyField * Math.cos(h);
+        double pa = clampAbs(eAx * p[P_AXIAL_KP], 0.2);
+        double ps = clampAbs(eSt * p[P_STRAFE_KP], 0.2);
+        double pw = clampAbs(AngleUnit.normalizeRadians(Math.toRadians(headingDeg) - h) * p[P_HEADING_KP], 0.2);
+        if (axis == 0) pa = power;
+        if (axis == 1) ps = power;
+        if (axis == 2) pw = power;
+        setDrive(pa, ps, pw);
+    }
+
+    private static double clampAbs(double v, double lim) {
+        return Math.max(-lim, Math.min(lim, v));
+    }
+
+    // ---------- c) refine ----------
+    private void refineAxis(int axis) {
+        int ik = AXIS_KP[axis], imn = AXIS_MIN[axis], imx = AXIS_MAX[axis];
+        double[] lastClean = null;
+        double lastCleanScore = Double.MAX_VALUE;
+        double[] bestClean = null;
+        double bestScore = Double.MAX_VALUE;
+        String lastChange = "none";
+        boolean kpCeiling = false, maxCeiling = false;
+        double kSfloor = Double.isNaN(measuredKs[axis]) ? p[imn] - MIN_POWER_MARGIN : measuredKs[axis];
+        boolean calcUsed = Double.isNaN(calcKp[axis]);
+
+        for (int it = 1; it <= MAX_ITERATIONS && !aborted && opModeIsActive(); it++) {
+            List<MoveResult> rs = runCourse(axis, String.format(Locale.US, "%s refine #%d", AXIS_NAMES[axis], it));
+            if (aborted || rs == null) break;
+
+            // Summarize the course
+            double time = 0, worstOver = 0, creep = 0, floorFrac = 0, stall = 0, capFrac = 0, wobble = 0, side = 0;
+            int hunts = 0, timeouts = 0;
+            for (MoveResult r : rs) {
+                time += r.timeMs;
+                worstOver = Math.max(worstOver, r.overshoot);
+                creep = Math.max(creep, r.creepMs);
+                floorFrac = Math.max(floorFrac, r.floorFractionInCreep);
+                stall = Math.max(stall, r.stallMs);
+                capFrac = Math.max(capFrac, r.capFraction);
+                hunts = Math.max(hunts, r.crossings);
+                wobble = Math.max(wobble, axis == 2 ? 0 : r.headingWobbleDeg);
+                side = Math.max(side, axis == 2 ? 0 : r.crossTrackIn);
+                if (r.timedOut) timeouts++;
+            }
+            double overLimit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : MAX_OVERSHOOT_IN;
+            String unit = axis == 2 ? "deg" : "in";
+            boolean overshot = worstOver > overLimit || hunts >= 2;
+            boolean stalled = timeouts > 0 || stall > 300;
+            boolean clean = !overshot && !stalled;
+
+            String summary = String.format(Locale.US,
+                    "#%d %s: %.0f ms, overshoot %.2f %s, hunting %d, creep %.0f ms (%.0f%% at MIN), stall %.0f ms, at MAX %.0f%%%s",
+                    it, valuesShort(axis), time, worstOver, unit, hunts, creep, floorFrac * 100, stall, capFrac * 100,
+                    timeouts > 0 ? ", TIMEOUT" : "");
+            if (wobble > MAX_HEADING_WOBBLE_DEG || side > MAX_CROSS_TRACK_IN) {
+                summary += String.format(Locale.US, " (note: heading wobble %.1f deg, side slide %.1f in - tune yaw)", wobble, side);
+            }
+
+            String change;
+            if (clean) {
+                if (time < bestScore) { bestScore = time; bestClean = p.clone(); }
+                lastClean = p.clone();
+                lastCleanScore = time;
+                if (creep > CREEP_LIMIT_MS && floorFrac > 0.5 && p[imn] < kSfloor + 0.10 && p[imn] < PARAM_MAX[imn]) {
+                    p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
+                    change = String.format(Locale.US, "slow creep at the MIN floor -> %s %.3f", PARAM_NAMES[imn], p[imn]);
+                    lastChange = "min";
+                } else if (!calcUsed && calcKp[axis] > p[ik] * KP_PUSH) {
+                    calcUsed = true;
+                    p[ik] = calcKp[axis];
+                    change = String.format(Locale.US, "clean -> jump to the calculated %s %.4f", PARAM_NAMES[ik], p[ik]);
+                    lastChange = "kp";
+                } else if (!kpCeiling && p[ik] < PARAM_MAX[ik]) {
+                    calcUsed = true;
+                    p[ik] = clamp(ik, p[ik] * KP_PUSH);
+                    change = String.format(Locale.US, "clean -> push %s %.4f", PARAM_NAMES[ik], p[ik]);
+                    lastChange = "kp";
+                } else if (!maxCeiling && capFrac > CAP_FRACTION_TO_PUSH_MAX && p[imx] < MAX_POWER_LIMIT - 1e-6) {
+                    p[imx] = Math.min(MAX_POWER_LIMIT, clamp(imx, p[imx] + MAX_POWER_STEP));
+                    change = String.format(Locale.US, "clean, long moves at MAX -> push %s %.2f", PARAM_NAMES[imx], p[imx]);
+                    lastChange = "max";
+                } else {
+                    report.append(summary).append("\n  -> clean, nothing left to push: DONE\n");
+                    writeLogLine("# " + summary + " -> DONE");
+                    break;
+                }
+            } else if (stalled) {
+                p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
+                change = String.format(Locale.US, "stalled short of the target -> %s %.3f", PARAM_NAMES[imn], p[imn]);
+                lastChange = "min";
+            } else {
+                // Overshoot or hunting
+                if (lastClean != null && (lastChange.equals("kp") || lastChange.equals("max"))) {
+                    if (lastChange.equals("kp")) kpCeiling = true; else maxCeiling = true;
+                    System.arraycopy(lastClean, 0, p, 0, N_PARAMS);
+                    change = "the last push overshot -> back to the last clean values, stop pushing " + lastChange.toUpperCase(Locale.US);
+                    lastChange = "revert";
+                } else {
+                    double cut = worstOver > 2 * overLimit ? KP_CUT * KP_CUT : KP_CUT;
+                    if (!calcUsed && calcKp[axis] < p[ik] * cut) {
+                        p[ik] = calcKp[axis];   // the measurement says KP is well too high: go straight there
+                    } else {
+                        p[ik] = clamp(ik, p[ik] * cut);
+                    }
+                    calcUsed = true;
+                    change = String.format(Locale.US, "overshoot/hunting -> %s %.4f", PARAM_NAMES[ik], p[ik]);
+                    if (hunts >= 2 && p[imn] > kSfloor + MIN_POWER_MARGIN + 0.01) {
+                        p[imn] = clamp(imn, p[imn] - MIN_POWER_STEP);
+                        change += String.format(Locale.US, ", %s %.3f", PARAM_NAMES[imn], p[imn]);
+                    }
+                    kpCeiling = true;
+                    lastChange = "cut";
+                }
+            }
+            lastChangeText = change;
+            report.append(summary).append("\n  -> ").append(change).append("\n");
+            writeLogLine("# " + summary + " -> " + change);
+            RobotLog.ii("DriveTuner", summary + " -> " + change);
+            publishToDashboard();
+            saveProgress(AXIS_NAMES[axis] + " refine #" + it);
+        }
+        if (bestClean != null) {
+            System.arraycopy(bestClean, 0, p, 0, N_PARAMS);
+            report.append(String.format(Locale.US, "Best clean %s: %s (%.0f ms)\n", AXIS_NAMES[axis], valuesShort(axis), bestScore));
+        } else {
+            report.append("No clean run found for ").append(AXIS_NAMES[axis]).append(" - check the log.\n");
+        }
+    }
+
+    // =====================================================================================
+    // Test courses (all inside the strip)
+    // =====================================================================================
+    /** {x, y, headingDeg} targets. Course 0 translation, 1 strafe, 2 yaw, 3 combined. The first entry is the untimed start pose. */
+    private double[][] courseFor(int course) {
+        switch (course) {
+            case 0: {
+                double x0 = xLow(0);
+                double longIn = Math.min(LONG_IN, xHigh(0) - x0 - 2);
+                double shortIn = Math.min(SHORT_IN, longIn);
+                return new double[][]{{x0, 0, 0}, {x0 + shortIn, 0, 0}, {x0, 0, 0}, {x0 + longIn, 0, 0}, {x0, 0, 0}};
+            }
+            case 1: {
+                double x0 = xLow(90);
+                double longIn = Math.min(STRAFE_LONG_IN, xHigh(90) - x0 - 2);
+                double shortIn = Math.min(STRAFE_SHORT_IN, longIn);
+                return new double[][]{{x0, 0, 90}, {x0 + shortIn, 0, 90}, {x0, 0, 90}, {x0 + longIn, 0, 90}, {x0, 0, 90}};
+            }
+            case 2: {
+                double c = centerX();
+                return new double[][]{{c, 0, 0}, {c, 0, TURN_SHORT_DEG}, {c, 0, 0}, {c, 0, TURN_LONG_DEG}, {c, 0, 0}};
+            }
+            default: {
+                double x0 = turnXLow();
+                double dx = Math.min(24.0, turnXHigh() - x0);
+                return new double[][]{{x0, 0, 0}, {x0 + dx, 0, 90}, {x0, 0, 0}};
+            }
+        }
+    }
+
+    /** Drives to the course start (untimed), then runs and analyzes each move. Null if aborted. */
+    private List<MoveResult> runCourse(int course, String label) {
+        double[][] c = courseFor(course);
+        phase = label + ": setup";
+        if (!gotoPose(c[0][0], c[0][1], c[0][2])) return null;
+        rest("before " + label, MIN_REST_MS);
+        if (aborted) return null;
+        phase = label;
+        List<MoveResult> out = new ArrayList<>();
+        double driven = 0;
+        for (int i = 1; i < c.length; i++) {
+            if (aborted || !opModeIsActive()) return null;
+            MoveResult r = runMove(c[i][0], c[i][1], c[i][2]);
+            if (r == null) return null;
+            out.add(r);
+            driven += r.timeMs;
+            if (r.timedOut) break;
+            pauseMs(PAUSE_BETWEEN_MOVES_MS);
+        }
+        restAfterDriving(driven);
+        return out;
+    }
+
+    /**
+     * Before every measuring run: closed-loop move back onto the center line (y = 0) at the test
+     * heading, keeping the current position along the strip (yaw runs: back to the strip center).
+     * Stops side drift and heading error from adding up run after run.
+     */
+    private boolean recenter(int axis, double headingDeg) {
+        String saved = phase;
+        phase = "recenter (" + AXIS_NAMES[axis] + ")";
+        boolean ok;
+        if (axis == 2) {
+            ok = gotoPose(centerX(), 0, 0);
+        } else {
+            pinpoint.update();
+            double x = pinpoint.getPosition().getX(DistanceUnit.INCH);
+            x = Math.max(xLow(headingDeg), Math.min(xHigh(headingDeg), x));
+            ok = gotoPose(x, 0, headingDeg);
+        }
+        phase = saved;
+        return ok;
+    }
+
+    /**
+     * Moves to (x, y, heading) using only moves that keep the robot in the strip: turns only where
+     * it has room to turn, and slides sideways back to the center line first. Untimed.
+     */
+    private boolean gotoPose(double x, double y, double hDeg) {
+        if (aborted) return false;
+        double[] saved = p.clone();
+        pinpoint.update();
+        Pose2D pose = pinpoint.getPosition();
+        double cx = pose.getX(DistanceUnit.INCH);
+        double ch = pose.getHeading(AngleUnit.DEGREES);
+        boolean ok = true;
+        if (Math.abs(AngleUnit.normalizeDegrees(hDeg - ch)) > 3) {
+            double tx = Math.max(turnXLow(), Math.min(turnXHigh(), cx));
+            ok = runMove(tx, 0, ch) != null && !aborted;
+            if (ok) ok = runMove(tx, 0, hDeg) != null && !aborted;
+        }
+        if (ok) ok = runMove(x, y, hDeg) != null && !aborted;
+        System.arraycopy(saved, 0, p, 0, N_PARAMS);
+        return ok;
+    }
+
+    // =====================================================================================
+    // MODE 2: benchmark
+    // =====================================================================================
+    private void runBenchmark() {
+        for (int course = 0; course <= 3 && !aborted && opModeIsActive(); course++) {
+            report.append("=== ").append(course == 3 ? "COMBINED" : AXIS_NAMES[course].toUpperCase(Locale.US)).append(" ===\n");
+            List<MoveResult> rs = runCourse(course, "benchmark " + course);
+            if (rs == null) break;
+            reportCourse(rs);
+            if (course == 3) {
+                benchmarkCount++;
+                saveProgress("benchmark");
+            }
+        }
+        gotoPose(0, 0, 0);
+    }
+
+    private void reportCourse(List<MoveResult> rs) {
+        if (rs == null) return;
+        double total = 0;
+        for (MoveResult r : rs) {
+            total += r.timeMs;
+            String line = String.format(Locale.US,
+                    "  %s move: %4.0f ms, overshoot %.2f %s, hunting %d, side %.2f in, turn over %.1f deg, wobble %.1f deg, creep %.0f ms, %.1fV%s",
+                    AXIS_NAMES[r.axis], r.timeMs, r.overshoot, r.axis == 2 ? "deg" : "in", r.crossings, r.crossTrackIn,
+                    r.turnOvershootDeg, r.headingWobbleDeg, r.creepMs, r.voltage, r.timedOut ? " TIMEOUT" : "");
+            report.append(line).append("\n");
+            writeLogLine("#" + line);
+        }
+        report.append(String.format(Locale.US, "  total %.0f ms\n", total));
+    }
+
+    // =====================================================================================
+    // One move: same control law as moveToWaypoint() in the V3 autos (full stop required),
+    // plus measurements. Returns null if aborted.
+    // =====================================================================================
+    private MoveResult runMove(double tx, double ty, double thDeg) {
+        MoveResult res = new MoveResult();
+        res.voltage = battery.getVoltage();
+        moveIndex++;
+        double posTol = PRECISE ? 1.0 : 1.5;
+        double headTol = PRECISE ? 1.5 : 2.0;
+
+        pinpoint.update();
+        Pose2D s = pinpoint.getPosition();
+        double sx = s.getX(DistanceUnit.INCH), sy = s.getY(DistanceUnit.INCH);
+        double sh = s.getHeading(AngleUnit.RADIANS);
+        double th = Math.toRadians(thDeg);
+        double dist = Math.hypot(tx - sx, ty - sy);
+        double ux = dist > 0.5 ? (tx - sx) / dist : 0, uy = dist > 0.5 ? (ty - sy) / dist : 0;
+        double turn = AngleUnit.normalizeRadians(th - sh);
+        boolean isTurn = Math.abs(Math.toDegrees(turn)) > 3.0;
+
+        // Primary axis: yaw for turns in place; otherwise whichever robot axis the move is mostly along
+        if (dist < 0.5 || (isTurn && Math.toDegrees(Math.abs(turn)) / 10 > dist)) {
+            res.axis = 2;
+        } else {
+            double a = Math.abs(ux * Math.cos(sh) + uy * Math.sin(sh));
+            double st = Math.abs(-ux * Math.sin(sh) + uy * Math.cos(sh));
+            res.axis = a >= st ? 0 : 1;
+        }
+        double creepZone = res.axis == 2 ? CREEP_ZONE_DEG : CREEP_ZONE_IN;
+
+        double t0 = runtime.milliseconds();
+        double last = t0;
+        double settleStart = -1, creepStart = -1, floorMsInCreep = 0, capMs = 0;
+        int lastSign = 0;
+        while (opModeIsActive() && !checkAbort()) {
+            double now = runtime.milliseconds();
+            double dt = now - last;
+            last = now;
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH);
+            double h = pose.getHeading(AngleUnit.RADIANS);
+            if (!fenceOk(x, y, h)) return null;
+
+            double headErr = AngleUnit.normalizeRadians(th - h);
+            double headErrDeg = Math.toDegrees(headErr);
+
+            // Primary error (signed, toward the target positive) for overshoot / hunting / creep
+            double primErr;
+            if (res.axis == 2) {
+                primErr = Math.signum(turn) * headErrDeg;
+            } else {
+                double along = (x - sx) * ux + (y - sy) * uy;
+                primErr = dist - along;
+                double side = Math.abs(-(x - sx) * uy + (y - sy) * ux);
+                res.crossTrackIn = Math.max(res.crossTrackIn, side);
+            }
+            res.overshoot = Math.max(res.overshoot, -primErr);
+            double noise = res.axis == 2 ? 0.5 : 0.3;
+            int sign = primErr > noise ? 1 : (primErr < -noise ? -1 : 0);
+            if (sign != 0) {
+                if (lastSign != 0 && sign != lastSign) res.crossings++;
+                lastSign = sign;
+            }
+            if (isTurn) {
+                if (Math.signum(headErr) != Math.signum(turn)) {
+                    res.turnOvershootDeg = Math.max(res.turnOvershootDeg, Math.abs(headErrDeg));
+                }
+            } else {
+                res.headingWobbleDeg = Math.max(res.headingWobbleDeg, Math.abs(headErrDeg));
+            }
+
+            double ex = tx - x, ey = ty - y;
+            double d = Math.hypot(ex, ey);
+            double velX = pinpoint.getVelX(DistanceUnit.INCH), velY = pinpoint.getVelY(DistanceUnit.INCH);
+            double angVel = Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES));
+            boolean stopped = Math.hypot(velX, velY) < STOP_VEL_IN_PER_SEC && angVel < STOP_ANG_VEL_DEG_PER_SEC;
+            boolean posOk = d < posTol, headOk = Math.abs(headErrDeg) < headTol;
+
+            if (now - t0 >= MOVE_TIMEOUT_MS) {
+                res.timedOut = true;
+                break;
+            }
+            if (posOk && headOk && stopped) {
+                if (settleStart < 0) settleStart = now;
+                if (now - settleStart >= SETTLE_DWELL_MS) break;
+            } else {
+                settleStart = -1;
+            }
+
+            double axial = ex * Math.cos(h) + ey * Math.sin(h);
+            double strafeLeft = -ex * Math.sin(h) + ey * Math.cos(h);
+            double zb = posTol * p[P_ZERO_BAND];
+            double hzb = headTol * p[P_ZERO_BAND];
+            double pa = axisPower(axial, p[P_AXIAL_KP], p[P_AXIAL_MIN], zb);
+            double ps = axisPower(strafeLeft, p[P_STRAFE_KP], p[P_STRAFE_MIN], zb);
+            double scale = Math.max(Math.abs(pa) / p[P_AXIAL_MAX], Math.abs(ps) / p[P_STRAFE_MAX]);
+            if (scale > 1.0) { pa /= scale; ps /= scale; }
+            double pw = headingPower(headErr, hzb, !stopped);
+            setDrive(pa, ps, pw);
+
+            // Measurements on the primary axis power
+            double prim = res.axis == 0 ? pa : (res.axis == 1 ? ps : pw);
+            double floor = p[AXIS_MIN[res.axis]], cap = p[AXIS_MAX[res.axis]];
+            boolean atFloor = prim != 0 && Math.abs(Math.abs(prim) - floor) < 1e-6;
+            if (Math.abs(prim) >= cap - 1e-6) capMs += dt;
+            if (creepStart < 0 && Math.abs(primErr) < creepZone) creepStart = now;
+            if (creepStart >= 0 && atFloor) floorMsInCreep += dt;
+            boolean primOk = res.axis == 2 ? headOk : posOk;
+            if (stopped && !primOk && atFloor) res.stallMs += dt;
+
+            logLoop(tx, ty, thDeg, x, y, h, pa, ps, pw);
+            tm.addData("Phase", phase);
+            tm.addData("Move", "#%d to (%.1f, %.1f, %.0f deg)", moveIndex, tx, ty, thDeg);
+            tm.addData("Pose", "%.1f, %.1f, %.1f deg", x, y, Math.toDegrees(h));
+            tm.addData("Powers", "axial %.2f  strafe %.2f  yaw %.2f", pa, ps, pw);
+            tm.addData("Last change", lastChangeText);
+            tm.addLine(valuesShort(-1));
+            tm.update();
+        }
+        stopDrive();
+        double end = runtime.milliseconds();
+        res.timeMs = end - t0;
+        if (creepStart >= 0) {
+            res.creepMs = end - creepStart;
+            res.floorFractionInCreep = res.creepMs > 0 ? floorMsInCreep / res.creepMs : 0;
+        }
+        res.capFraction = res.timeMs > 0 ? capMs / res.timeMs : 0;
+        return (aborted || !opModeIsActive()) ? null : res;
+    }
+
+    private double axisPower(double err, double kp, double minPower, double zeroBand) {
+        if (Math.abs(err) < zeroBand) return 0.0;
+        double power = err * kp;
+        if (Math.abs(power) < minPower) power = Math.signum(err) * minPower;
+        return power;
+    }
+
+    private double headingPower(double errRad, double zeroBandDeg, boolean moving) {
+        if (Math.abs(Math.toDegrees(errRad)) < zeroBandDeg) return 0.0;
+        double raw = errRad * p[P_HEADING_KP];
+        raw = Math.max(-p[P_TURN_MAX], Math.min(p[P_TURN_MAX], raw));
+        if (!moving && Math.abs(raw) < p[P_TURN_MIN]) raw = Math.signum(errRad) * p[P_TURN_MIN];
+        return raw;
+    }
+
+    private void setDrive(double axial, double strafe, double yaw) {
+        double fl = axial - strafe - yaw, fr = axial + strafe + yaw;
+        double bl = axial + strafe - yaw, br = axial - strafe + yaw;
+        double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)), Math.max(Math.abs(bl), Math.abs(br)));
+        if (max > 1.0) { fl /= max; fr /= max; bl /= max; br /= max; }
+        frontLeftDrive.setPower(fl);
+        frontRightDrive.setPower(fr);
+        backLeftDrive.setPower(bl);
+        backRightDrive.setPower(br);
+    }
+
+    private void stopDrive() {
+        setDrive(0, 0, 0);
+    }
+
+    private boolean fenceOk(double x, double y, double h) {
+        if (!fenceOn || insideLane(x, y, h)) return true;
+        aborted = true;
+        stopDrive();
+        report.append(String.format(Locale.US, "ABORT: robot left the strip at x %.1f, y %.1f, heading %.0f (phase: %s)\n",
+                x, y, Math.toDegrees(h), phase));
+        return false;
+    }
+
+    private boolean checkAbort() {
+        if (gamepad1.b && !aborted) {
+            aborted = true;
+            report.append("ABORT: B pressed\n");
+        }
+        if (aborted) stopDrive();
+        return aborted;
+    }
+
+    private void pauseMs(double ms) {
+        double end = runtime.milliseconds() + ms;
+        while (opModeIsActive() && runtime.milliseconds() < end && !checkAbort()) {
+            pinpoint.update();
+            sleep(10);
+        }
+    }
+
+    private void initPinpoint(double xOffsetIn, double yOffsetIn, double x, double y, double hDeg) {
+        pinpoint.setOffsets(25.4 * xOffsetIn, 25.4 * yOffsetIn, DistanceUnit.MM);
+        pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
+        pinpoint.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD, GoBildaPinpointDriver.EncoderDirection.REVERSED);
+        pinpoint.resetPosAndIMU();
+        sleep(500);
+        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, x, y, AngleUnit.DEGREES, hDeg));
+        pinpoint.update();
+    }
+
+    // =====================================================================================
+    // Motor cool-down rests
+    // =====================================================================================
+    private double drivenSinceLongRestMs = 0;
+    private double totalDrivenMs = 0;
+    private double drivenSinceRestMs = 0;
+
+    private void countDriving(double ms) {
+        drivenSinceLongRestMs += ms;
+        totalDrivenMs += ms;
+        drivenSinceRestMs += ms;
+    }
+
+    /** Rest after driving (extraMs is driving not already counted). */
+    private void restAfterDriving(double extraMs) {
+        countDriving(extraMs);
+        if (aborted || !opModeIsActive()) return;
+        if (drivenSinceLongRestMs >= LONG_REST_EVERY_DRIVE_S * 1000) {
+            drivenSinceLongRestMs = 0;
+            // Go to the start pose so the operator can check it against the strip marks and
+            // reset the position (X) if the Pinpoint has drifted
+            phase = "home for the long rest";
+            boolean home = gotoPose(0, 0, 0);
+            rest(home ? "long cool-down at START - check position" : "long cool-down", LONG_REST_MS,
+                    home ? REST_HOME : REST_PLAIN);
+        } else {
+            rest("cool-down", Math.max(MIN_REST_MS, REST_RATIO * drivenSinceRestMs));
+        }
+    }
+
+    // Rest kinds
+    private static final int REST_PLAIN = 0;   // countdown only
+    private static final int REST_HOME = 1;    // robot at START: operator may push it onto the marks and press X to reset
+    private static final int REST_ADJUST = 2;  // operator may push the robot back into place (no reset)
+
+    /** Motors off for ms, with a countdown. gamepad1 A skips it, B aborts. */
+    private void rest(String why, double ms) {
+        rest(why, ms, REST_PLAIN);
+    }
+
+    /**
+     * Motors off for ms, with a countdown. gamepad1 A skips it, B aborts.
+     * REST_HOME: the robot is at the start pose. The operator can push it onto the start marks and
+     *   press X, which sets the Pinpoint position back to (0, 0, 0) and logs the drift.
+     * REST_HOME / REST_ADJUST: hands may be on the robot, so it never drives off on its own: after
+     *   the countdown it waits for A, then gives a HANDS OFF countdown (and a rumble) before moving.
+     */
+    private void rest(String why, double ms, int kind) {
+        boolean handsOn = kind != REST_PLAIN;
+        boolean lastX = gamepad1.x;
+        boolean wasReset = false;
+        String resetText = "";
+        stopDrive();
+        drivenSinceRestMs = 0;
+        writeLogLine(String.format(Locale.US, "# rest %s %.0f ms (driven %.0f s total)", why, ms, totalDrivenMs / 1000));
+        if (handsOn) gamepad1.rumble(800);   // get the operator's attention
+        // Wait for A to be released first, so an A held from earlier doesn't skip this rest
+        while (opModeIsActive() && gamepad1.a) sleep(20);
+        double end = runtime.milliseconds() + ms;
+        while (opModeIsActive() && !checkAbort()) {
+            double left = end - runtime.milliseconds();
+            if (gamepad1.a) break;
+            if (left <= 0 && !handsOn) break;
+            pinpoint.update();
+            Pose2D pose = pinpoint.getPosition();
+            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH);
+            double h = pose.getHeading(AngleUnit.DEGREES);
+
+            if (kind == REST_HOME) {
+                if (gamepad1.x && !lastX) {
+                    resetText = String.format(Locale.US, "Position reset at START. Pinpoint had read x %.2f in, y %.2f in, heading %.2f deg", x, y, h);
+                    pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, 0, 0, AngleUnit.DEGREES, 0));
+                    report.append(resetText).append("\n");
+                    writeLogLine("# " + resetText);
+                    wasReset = true;
+                    gamepad1.rumble(250);
+                }
+                lastX = gamepad1.x;
+                if (!wasReset) {
+                    tm.addLine(">>> X IS AVAILABLE NOW <<<");
+                    tm.addLine("Robot is at START. If it is off the start marks, push it onto them");
+                    tm.addLine("(centered, square to the strip), THEN press X to reset the position.");
+                    tm.addLine("If it is already on the marks, no X needed.");
+                } else {
+                    tm.addLine(">>> POSITION RESET DONE <<<  (X again = redo)");
+                    tm.addLine(resetText);
+                }
+                tm.addData("Pinpoint reads", "x %.2f  y %.2f  heading %.2f", x, y, h);
+            } else if (kind == REST_ADJUST) {
+                tm.addLine(">>> YOU MAY MOVE THE ROBOT NOW <<<");
+                tm.addLine("If it walked while spinning, push it back to the middle of the strip, square to it.");
+            }
+            if (left > 0) {
+                tm.addData("RESTING", "%s  %.0f s left  (A = %s, B = abort)", why, left / 1000,
+                        handsOn ? "continue now" : "skip");
+            } else {
+                tm.addLine(">>> REST DONE - HANDS OFF THE ROBOT, then press A to continue <<<");
+            }
+            tm.addData("Driven so far", "%.0f s", totalDrivenMs / 1000);
+            tm.addData("Battery", "%.2f V", battery.getVoltage());
+            tm.addData("Last change", lastChangeText);
+            tm.addLine(valuesShort(-1));
+            tm.update();
+            sleep(100);
+        }
+        while (opModeIsActive() && gamepad1.a) sleep(20);
+        if (handsOn && opModeIsActive() && !aborted) {
+            // Last warning before the robot moves
+            gamepad1.rumble(500);
+            double go = runtime.milliseconds() + 3000;
+            while (opModeIsActive() && !checkAbort() && runtime.milliseconds() < go) {
+                pinpoint.update();
+                tm.addLine(">>> HANDS OFF - ROBOT MOVES IN " + (int) Math.ceil((go - runtime.milliseconds()) / 1000) + " s <<<");
+                tm.addLine("B = abort");
+                tm.update();
+                sleep(100);
+            }
+        }
+    }
+
+    // =====================================================================================
+    // Values in/out
+    // =====================================================================================
+    private double clamp(int k, double v) {
+        return Math.max(PARAM_MIN[k], Math.min(PARAM_MAX[k], v));
+    }
+
+    private void loadStartValues() {
+        start[P_AXIAL_KP] = AXIAL_KP;
+        start[P_AXIAL_MIN] = AXIAL_MIN_POWER;
+        start[P_AXIAL_MAX] = AXIAL_MAX_POWER;
+        start[P_STRAFE_KP] = STRAFE_KP;
+        start[P_STRAFE_MIN] = STRAFE_MIN_POWER;
+        start[P_STRAFE_MAX] = STRAFE_MAX_POWER;
+        start[P_HEADING_KP] = HEADING_KP;
+        start[P_TURN_MIN] = MIN_TURN_POWER;
+        start[P_TURN_MAX] = MAX_TURN_POWER;
+        start[P_ZERO_BAND] = ZERO_POWER_BAND_FRACTION;
+        System.arraycopy(start, 0, p, 0, N_PARAMS);
+    }
+
+    /** Puts the current values into the dashboard fields, so the next run starts from them. */
+    private void publishToDashboard() {
+        AXIAL_KP = p[P_AXIAL_KP];
+        AXIAL_MIN_POWER = p[P_AXIAL_MIN];
+        AXIAL_MAX_POWER = p[P_AXIAL_MAX];
+        STRAFE_KP = p[P_STRAFE_KP];
+        STRAFE_MIN_POWER = p[P_STRAFE_MIN];
+        STRAFE_MAX_POWER = p[P_STRAFE_MAX];
+        HEADING_KP = p[P_HEADING_KP];
+        MIN_TURN_POWER = p[P_TURN_MIN];
+        MAX_TURN_POWER = p[P_TURN_MAX];
+        ZERO_POWER_BAND_FRACTION = p[P_ZERO_BAND];
+    }
+
+    private String valuesShort(int axis) {
+        if (axis >= 0) {
+            return String.format(Locale.US, "KP %.4f MIN %.3f MAX %.2f", p[AXIS_KP[axis]], p[AXIS_MIN[axis]], p[AXIS_MAX[axis]]);
+        }
+        return String.format(Locale.US, "aKP %.4f aMin %.3f aMax %.2f | sKP %.4f sMin %.3f sMax %.2f | hKP %.2f tMin %.3f tMax %.2f",
+                p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    }
+
+    private String valuesText() {
+        StringBuilder sb = new StringBuilder("Paste into the autos (changed values marked *):\n");
+        for (int k = 0; k < N_PARAMS; k++) {
+            boolean changed = Math.abs(p[k] - start[k]) > 1e-9;
+            sb.append(String.format(Locale.US, "%s %s = %.4f;%s\n", changed ? "*" : " ", PARAM_NAMES[k], p[k],
+                    changed ? String.format(Locale.US, "  // was %.4f", start[k]) : ""));
+        }
+        return sb.toString();
+    }
+
+    // =====================================================================================
+    // Logging
+    // =====================================================================================
+    private void openLog() {
+        stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        File file = new File(AppUtil.FIRST_FOLDER, "DriveTuner_" + stamp + ".csv");
+        try {
+            log = new BufferedWriter(new FileWriter(file));
+            log.write(String.format(Locale.US, "# mode %d %s, group %s, precise %b, strip %.0fx%.0f, robot %.1fx%.1f, start: %s\n",
+                    MODE, MODE_NAMES[MODE], GROUP_NAMES[TUNE_GROUP], PRECISE, LANE_WIDTH_IN, LANE_LENGTH_IN,
+                    ROBOT_LENGTH_IN, ROBOT_WIDTH_IN, valuesShort(-1)));
+            log.write("t_ms,phase,move,tx,ty,th_deg,x,y,h_deg,axial,strafe,yaw,volt\n");
+        } catch (IOException e) {
+            log = null;
+            RobotLog.ee("DriveTuner", "log open failed: " + e.getMessage());
+        }
+    }
+
+    private double lastVolt = 0;
+    private int loopCount = 0;
+
+    private void logLoop(double tx, double ty, double thDeg, double x, double y, double h,
+                         double pa, double ps, double pw) {
+        if (log == null) return;
+        if (loopCount++ % 25 == 0) lastVolt = battery.getVoltage();
+        writeLogLine(String.format(Locale.US, "%.0f,%s,%d,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.2f",
+                runtime.milliseconds(), phase.replace(',', ' '), moveIndex, tx, ty, thDeg,
+                x, y, Math.toDegrees(h), pa, ps, pw, lastVolt));
+    }
+
+    private void writeLogLine(String line) {
+        if (log == null) return;
+        try {
+            log.write(line);
+            log.write("\n");
+            // Results, changes and rests go to disk right away, so a crash loses at most the
+            // per-loop lines of the move in progress
+            if (line.startsWith("#") || ++unflushedLines >= 200) {
+                log.flush();
+                unflushedLines = 0;
+            }
+        } catch (IOException e) {
+            log = null;
+        }
+    }
+
+    private int unflushedLines = 0;
+
+    // =====================================================================================
+    // Saved progress: /sdcard/FIRST/DriveTuner_progress.txt
+    // =====================================================================================
+    private static final String PROGRESS_FILE = "DriveTuner_progress.txt";
+    private boolean podsDone = false;
+    private final boolean[] refinedDone = new boolean[3];
+    private int benchmarkCount = 0;
+    private String savedAt = "";
+    private String lastSavedStep = "";
+    private boolean progressLoaded = false;
+
+    private double[] currentStaticValues() {
+        return new double[]{AXIAL_KP, AXIAL_MIN_POWER, AXIAL_MAX_POWER, STRAFE_KP, STRAFE_MIN_POWER, STRAFE_MAX_POWER,
+                HEADING_KP, MIN_TURN_POWER, MAX_TURN_POWER, ZERO_POWER_BAND_FRACTION, X_POD_OFFSET_IN, Y_POD_OFFSET_IN};
+    }
+
+    private void setStaticValues(double[] v) {
+        AXIAL_KP = v[0]; AXIAL_MIN_POWER = v[1]; AXIAL_MAX_POWER = v[2];
+        STRAFE_KP = v[3]; STRAFE_MIN_POWER = v[4]; STRAFE_MAX_POWER = v[5];
+        HEADING_KP = v[6]; MIN_TURN_POWER = v[7]; MAX_TURN_POWER = v[8];
+        ZERO_POWER_BAND_FRACTION = v[9]; X_POD_OFFSET_IN = v[10]; Y_POD_OFFSET_IN = v[11];
+    }
+
+    private void clearProgressState() {
+        podsDone = false;
+        benchmarkCount = 0;
+        for (int i = 0; i < 3; i++) {
+            refinedDone[i] = false;
+            calcKp[i] = Double.NaN;
+            measuredKs[i] = Double.NaN;
+        }
+        savedAt = "";
+        lastSavedStep = "";
+        progressLoaded = false;
+    }
+
+    /** Writes every value and what is done, so a crash or restart can continue from here. */
+    private void saveProgress(String step) {
+        java.util.Properties pr = new java.util.Properties();
+        for (int k = 0; k < N_PARAMS; k++) pr.setProperty(PARAM_NAMES[k], Double.toString(p[k]));
+        pr.setProperty("X_POD_OFFSET_IN", Double.toString(X_POD_OFFSET_IN));
+        pr.setProperty("Y_POD_OFFSET_IN", Double.toString(Y_POD_OFFSET_IN));
+        pr.setProperty("pods_done", Boolean.toString(podsDone));
+        pr.setProperty("benchmarks", Integer.toString(benchmarkCount));
+        for (int i = 0; i < 3; i++) {
+            pr.setProperty("calc_kp_" + i, Double.toString(calcKp[i]));
+            pr.setProperty("start_power_" + i, Double.toString(measuredKs[i]));
+            pr.setProperty("refined_" + i, Boolean.toString(refinedDone[i]));
+        }
+        pr.setProperty("last_step", step);
+        pr.setProperty("saved_at", new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date()));
+        File file = new File(AppUtil.FIRST_FOLDER, PROGRESS_FILE);
+        try (FileWriter w = new FileWriter(file)) {
+            pr.store(w, "DriveWaypointTunerV3 progress");
+            lastSavedStep = step;
+            writeLogLine("# progress saved: " + step);
+        } catch (IOException e) {
+            RobotLog.ee("DriveTuner", "progress save failed: " + e.getMessage());
+        }
+    }
+
+    /** Loads saved progress into the dashboard values and the saved measurements. */
+    private void loadProgress() {
+        File file = new File(AppUtil.FIRST_FOLDER, PROGRESS_FILE);
+        if (!file.exists()) {
+            progressLoaded = false;
+            return;
+        }
+        java.util.Properties pr = new java.util.Properties();
+        try (java.io.FileReader r = new java.io.FileReader(file)) {
+            pr.load(r);
+        } catch (IOException e) {
+            progressLoaded = false;
+            return;
+        }
+        double[] v = currentStaticValues();
+        for (int k = 0; k < N_PARAMS; k++) v[k] = readDouble(pr, PARAM_NAMES[k], v[k]);
+        v[10] = readDouble(pr, "X_POD_OFFSET_IN", v[10]);
+        v[11] = readDouble(pr, "Y_POD_OFFSET_IN", v[11]);
+        setStaticValues(v);
+        podsDone = Boolean.parseBoolean(pr.getProperty("pods_done", "false"));
+        benchmarkCount = (int) readDouble(pr, "benchmarks", 0);
+        for (int i = 0; i < 3; i++) {
+            calcKp[i] = readDouble(pr, "calc_kp_" + i, Double.NaN);
+            measuredKs[i] = readDouble(pr, "start_power_" + i, Double.NaN);
+            refinedDone[i] = Boolean.parseBoolean(pr.getProperty("refined_" + i, "false"));
+        }
+        savedAt = pr.getProperty("saved_at", "");
+        lastSavedStep = pr.getProperty("last_step", "");
+        progressLoaded = true;
+    }
+
+    private static double readDouble(java.util.Properties pr, String key, double dflt) {
+        try {
+            return Double.parseDouble(pr.getProperty(key, ""));
+        } catch (NumberFormatException e) {
+            return dflt;
+        }
+    }
+
+    /** One line for INIT: what is done and what to run next. */
+    private String progressStatus() {
+        if (!progressLoaded) return "none saved yet - fresh start";
+        StringBuilder sb = new StringBuilder();
+        sb.append("saved ").append(savedAt).append(" after '").append(lastSavedStep).append("'. ");
+        sb.append("pods ").append(podsDone ? "done" : "-");
+        sb.append(", benchmarks ").append(benchmarkCount);
+        for (int i = 0; i < 3; i++) {
+            sb.append(", ").append(AXIS_NAMES[i]).append(" ")
+                    .append(refinedDone[i] ? "done" : (!Double.isNaN(calcKp[i]) ? "measured" : "-"));
+        }
+        String next;
+        if (!podsDone) next = "MODE 0";
+        else if (benchmarkCount == 0) next = "MODE 2";
+        else if (!refinedDone[0]) next = "MODE 1 group 1";
+        else if (!refinedDone[1]) next = "MODE 1 group 2";
+        else if (!refinedDone[2]) next = "MODE 1 group 3";
+        else next = "MODE 2 (compare)";
+        sb.append(". Next: ").append(next);
+        return sb.toString();
+    }
+
+    private void closeLog() {
+        if (log == null) return;
+        try {
+            log.close();
+        } catch (IOException ignored) {
+        }
+        log = null;
+    }
+
+    private void writeResultFile() {
+        File file = new File(AppUtil.FIRST_FOLDER, "DriveTuner_" + stamp + "_best.txt");
+        try (BufferedWriter w = new BufferedWriter(new FileWriter(file))) {
+            w.write(report.toString());
+        } catch (IOException e) {
+            RobotLog.ee("DriveTuner", "result file failed: " + e.getMessage());
+        }
+    }
+}
