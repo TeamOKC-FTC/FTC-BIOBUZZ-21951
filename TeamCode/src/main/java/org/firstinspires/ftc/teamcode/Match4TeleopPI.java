@@ -154,6 +154,23 @@ public class Match4TeleopPI extends LinearOpMode {
     private double targetHeading = 0.0;
     private double targetDistanceInches = 0.0; // Global target distance to hive opening (in inches)
     private double goalHeading = 0.0; // Pinpoint-calculated heading to aim the launcher at the goal (radians), updated every loop
+
+    // Limelight correction of the Pinpoint position (used for the goal heading and the shooter distance).
+    //   Every loop with a good Limelight reading (B held or not), the difference between where the Limelight
+    //   and the Pinpoint put the launcher exit is stored as an X/Y offset, smoothed. Pinpoint position + offset
+    //   is used for the goal heading and distance every loop. The offset is the Pinpoint's drift, so it is never
+    //   reset to 0 during TeleOp - each good reading only moves it. Bad readings are ignored.
+    //   The shooter distance is this loop's Limelight distance when there is a good reading, otherwise the
+    //   corrected Pinpoint distance.
+    private static final double LL_OFFSET_SMOOTHING = 0.10;           // each good reading moves the offset this fraction toward the new value
+    private static final double LL_OFFSET_MAX_INCHES = 12.0;          // a reading farther than this from the Pinpoint is ignored (bad frame or wrong hive)
+    private static final double LL_OFFSET_MAX_SPEED_IN_PER_SEC = 6.0; // no offset update while driving faster than this (camera delay)
+    private double llOffsetX = 0.0;          // inches, added to the Pinpoint launcher exit position
+    private double llOffsetY = 0.0;
+    private int llOffsetUpdates = 0;         // good readings used for the offset (telemetry)
+    private boolean llReadingGood = false;   // the Limelight gave a good reading this loop
+    private double llHeading = Double.NaN;   // robot heading that aims the launcher at the hive, from this loop's reading
+    private double llDistanceInches = 0.0;   // launcher exit to hive opening center, from this loop's reading
     private boolean rightStickWasActive = false; // tracks deadzone state last loop, to detect the release edge
     private boolean limelightAimLocked = false; // true once a steady Limelight aim was taken during the current B press
     private String aimMethod = "OFF"; // which data the B-aim used this loop: OFF, PINPOINT, TAGS, or TAGS HELD (shown in telemetry)
@@ -488,6 +505,7 @@ public class Match4TeleopPI extends LinearOpMode {
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
         telemetry.addData("Turn hold", "%s   pwr %.3f   I %.3f", headingSettled ? "SETTLED" : "CORRECTING", lastYaw, headingI);
+        telemetry.addData("LL offset", "X %.1f  Y %.1f in   (%d updates)", llOffsetX, llOffsetY, llOffsetUpdates);
         telemetry.addData("Loop", "work avg %.1f  max %.1f ms   slow %d of %d", avgWorkMs, maxWorkMs, slowLoops, loopCount);
 
         // ---- Engineering lines ----
@@ -515,9 +533,19 @@ public class Match4TeleopPI extends LinearOpMode {
         Pose2D pose = pinpoint.getPosition();
         double robotHeading = pose.getHeading(AngleUnit.RADIANS);
 
-        // Always calculate heading and distance to the goal from Pinpoint odometry so the shooter
-        // RPM tracks distance all the time. The heading is only used for steering while B is held.
+        // Read the Limelight every loop (B held or not): gives this loop's aim and distance when the
+        // reading is good, and keeps the Pinpoint X/Y offset up to date
+        double turnRateDegPerSec = Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES));
+        double speedInPerSec = Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH));
+        readLimelight(pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), robotHeading, turnRateDegPerSec, speedInPerSec);
+
+        // Always calculate heading and distance to the goal from the Pinpoint position + Limelight offset, so the
+        // shooter RPM tracks distance all the time. The heading is only used for steering while B is held.
         goalHeading = calculateHeadingForLauncherAim(pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), robotHeading);
+        // Shooter distance: this loop's Limelight distance when there is a good reading
+        if (llReadingGood) {
+            targetDistanceInches = llDistanceInches;
+        }
 
         // Left stick field-oriented requests
         double fieldForward = -gamepad1.left_stick_y; // +1 = Move in +X field direction (away from driver)
@@ -535,17 +563,10 @@ public class Match4TeleopPI extends LinearOpMode {
         boolean rightStickActive = rightStickMag > 0.2; // Deadzone check
 
         if (gamepad1.b) {
-            // Only read the Limelight when the robot is turning slowly - images taken while rotating
-            // are blurred and give bad aim data, which made the robot oscillate.
-            double turnRateDegPerSec = Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES));
-            double limelightHeading = Double.NaN;
-            if (turnRateDegPerSec < LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC) {
-                // Limelight 3D auto-aim (requires at least 3 fiducials found)
-                limelightHeading = calculateHeadingFromLimelight(robotHeading);
-            }
-
-            if (!Double.isNaN(limelightHeading)) {
-                targetHeading = limelightHeading;
+            // Limelight aim from readLimelight() above. It is only good when the robot is turning slowly -
+            // images taken while rotating are blurred and give bad aim data, which made the robot oscillate.
+            if (llReadingGood) {
+                targetHeading = llHeading;
                 limelightAimLocked = true;
                 aimMethod = "TAGS";
             } else if (!limelightAimLocked) {
@@ -718,6 +739,10 @@ public class Match4TeleopPI extends LinearOpMode {
         double launcherX = robotX + laucherToRobotCenterX * Math.cos(robotHeading) - laucherToRobotCenterY * Math.sin(robotHeading);
         double launcherY = robotY + laucherToRobotCenterX * Math.sin(robotHeading) + laucherToRobotCenterY * Math.cos(robotHeading);
 
+        // Correct the Pinpoint position with the Limelight offset (0 until the Limelight has seen tags)
+        launcherX += llOffsetX;
+        launcherY += llOffsetY;
+
         // Distance to Hive 1 (-12.75, -16.84)
         double hive1X = -12.75;
         double hive1Y = -16.84;
@@ -801,44 +826,79 @@ public class Match4TeleopPI extends LinearOpMode {
     }
 
     /**
-     * Calculates target heading in radians using Limelight 3D pose if at least 3 fiducials are detected.
-     * Also updates global targetDistanceInches.
-     * @param currentRobotHeadingRad Current robot heading in radians
-     * @return Target heading in radians if at least 3 tags found, or Double.NaN if unavailable
+     * Reads the Limelight - call once per loop, B held or not. A reading is good when the Limelight sees at
+     * least 3 tags and the robot is turning slower than LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC (blurred images
+     * otherwise). Sets llReadingGood, llHeading and llDistanceInches, and updates the Pinpoint X/Y offset
+     * when the robot is also driving slower than LL_OFFSET_MAX_SPEED_IN_PER_SEC.
+     * Limelight setup (see archive/HiveCenterLimelightTest): robot origin = launcher exit,
+     * tag map origin = hive opening center, so getBotpose() is the launcher exit in the hive frame.
      */
-    private double calculateHeadingFromLimelight(double currentRobotHeadingRad) {
-        if (limelight == null) {
-            return Double.NaN;
+    private void readLimelight(double robotX, double robotY, double robotHeadingRad,
+                               double turnRateDegPerSec, double speedInPerSec) {
+        llReadingGood = false;
+        llHeading = Double.NaN;
+        if (limelight == null || turnRateDegPerSec >= LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC) {
+            return;
         }
 
         LLResult llResult = limelight.getLatestResult();
         if (llResult == null || !llResult.isValid()) {
-            return Double.NaN;
+            return;
         }
 
         // Must detect AT LEAST 3 fiducials (tags) to consider Limelight calculation valid
         if (llResult.getBotposeTagCount() < 3) {
-            return Double.NaN;
+            return;
         }
 
         Pose3D targetPose = llResult.getBotpose();
         if (targetPose == null) {
-            return Double.NaN;
+            return;
         }
 
-        // Calculate 2D horizontal ground distance in inches (x, y in meters)
-        double distMeters = Math.hypot(targetPose.getPosition().x, targetPose.getPosition().y);
-        targetDistanceInches = distMeters * 39.3701;
+        // 2D horizontal ground distance from launcher exit to hive opening center (x, y in meters)
+        double xMeters = targetPose.getPosition().x;
+        double yMeters = targetPose.getPosition().y;
+        double distanceInches = Math.hypot(xMeters, yMeters) * 39.3701;
 
         double yawDegrees = targetPose.getOrientation().getYaw(AngleUnit.DEGREES);
-        //return AngleUnit.normalizeRadians(currentRobotHeadingRad + Math.toRadians(yawDegrees));
-
-        // METHOD B (see "Method B" in HiveCenterLimelightTest): to switch, comment out the
-        // return line above and uncomment the lines below. Treats yaw as the launcher's facing
-        // in the hive frame and gets the direction to the hive from X/Y instead.
+        // METHOD B (see "Method B" in HiveCenterLimelightTest): treats yaw as the launcher's facing
+        // in the hive frame and gets the direction to the hive from X/Y.
         // If the robot aims ~180 deg off, change turnDegrees to (bearingDegrees - yawDegrees + 180.0).
-        double bearingDegrees = Math.toDegrees(Math.atan2(-targetPose.getPosition().y, -targetPose.getPosition().x));
+        double bearingDegrees = Math.toDegrees(Math.atan2(-yMeters, -xMeters));
         double turnDegrees = AngleUnit.normalizeDegrees(bearingDegrees - yawDegrees);
-        return AngleUnit.normalizeRadians(currentRobotHeadingRad + Math.toRadians(turnDegrees));
+
+        llReadingGood = true;
+        llHeading = AngleUnit.normalizeRadians(robotHeadingRad + Math.toRadians(turnDegrees));
+        llDistanceInches = distanceInches;
+
+        // ---- Pinpoint X/Y offset ----
+        if (speedInPerSec > LL_OFFSET_MAX_SPEED_IN_PER_SEC) {
+            return; // camera delay: the picture is already old by the time it arrives
+        }
+
+        // Launcher exit position from the Pinpoint alone (no offset)
+        double ppLauncherX = robotX + laucherToRobotCenterX * Math.cos(robotHeadingRad) - laucherToRobotCenterY * Math.sin(robotHeadingRad);
+        double ppLauncherY = robotY + laucherToRobotCenterX * Math.sin(robotHeadingRad) + laucherToRobotCenterY * Math.cos(robotHeadingRad);
+
+        // Hive opening the Limelight is looking at: the one nearest the corrected Pinpoint position.
+        // Both openings are at X = -12.75, so the nearest one is picked by the sign of Y.
+        double hiveX = -12.75;
+        double hiveY = (ppLauncherY + llOffsetY) < 0 ? -16.84 : 16.84;
+
+        // The launcher faces the back of the robot (robot heading + 180 deg). Turning it by turnDegrees
+        // points it at the hive, so the field direction from the launcher exit to the hive is:
+        double toHiveRad = robotHeadingRad + Math.PI + Math.toRadians(turnDegrees);
+        double llLauncherX = hiveX - distanceInches * Math.cos(toHiveRad);
+        double llLauncherY = hiveY - distanceInches * Math.sin(toHiveRad);
+
+        double newOffsetX = llLauncherX - ppLauncherX;
+        double newOffsetY = llLauncherY - ppLauncherY;
+        if (Math.hypot(newOffsetX, newOffsetY) > LL_OFFSET_MAX_INCHES) {
+            return; // bad frame, or tags from the other hive: ignore
+        }
+        llOffsetX += LL_OFFSET_SMOOTHING * (newOffsetX - llOffsetX);
+        llOffsetY += LL_OFFSET_SMOOTHING * (newOffsetY - llOffsetY);
+        llOffsetUpdates++;
     }
 }
