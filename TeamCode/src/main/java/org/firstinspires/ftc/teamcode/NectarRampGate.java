@@ -153,6 +153,7 @@ public class NectarRampGate {
     private boolean lastButton = false;
 
     // Counts for telemetry
+    private int wallBalls = 0;                    // every ball seen at the wall sensor (pollen and nectar)
     private int wallNectar = 0;
     private int wallSplits = 0;
     private int gateBalls = 0;
@@ -180,6 +181,7 @@ public class NectarRampGate {
             nectarQueue.add(backEdgeMs);
             event(nowMs, "wall: NECTAR");
         }
+        if (wall.ballEntered) wallBalls++;
         if (wall.splitNow) wallSplits++;
 
         // Gate sensor: report what came through
@@ -252,6 +254,16 @@ public class NectarRampGate {
         }
 
         gate.setPosition(state == CLOSED ? GATE_CLOSED : GATE_OPEN);
+    }
+
+    /** Running total of balls seen at the wall sensor (two touching balls that were split count as 2). */
+    public int getWallBallCount() {
+        return wallBalls + wallSplits;
+    }
+
+    /** Running total of nectar confirmed at the wall sensor. */
+    public int getWallNectarCount() {
+        return wallNectar;
     }
 
     /** One short line for the driver. */

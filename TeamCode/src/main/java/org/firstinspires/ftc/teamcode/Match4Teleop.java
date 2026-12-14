@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.acmerobotics.dashboard.FtcDashboard;
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.limelightvision.LLResult;
@@ -444,8 +446,23 @@ public class Match4Teleop extends LinearOpMode {
         int nectarCmdRpm = shooteron ? nectarShooterSpeed * 60 / 28 : 0;
         double rawRpm = pollenShooter.getVelocity() * 60 / 28;
         pollenFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - pollenFilteredShooterRpm);
+        double pollenRawRpm = rawRpm;
         rawRpm = nectarShooter.getVelocity() * 60 / 28;
         nectarFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - nectarFilteredShooterRpm);
+
+        // FTC Dashboard graph (Graph tab): launcher RPM every loop. Raw (unfiltered) actual RPM shows the
+        // dip when a ball goes through and the recovery. Over USB: adb forward tcp:8080 tcp:8080 and
+        // tcp:8000 tcp:8000, then http://localhost:8080/dash. Nothing happens if no laptop is connected.
+        FtcDashboard dashboard = FtcDashboard.getInstance();
+        if (dashboard != null) {
+            TelemetryPacket packet = new TelemetryPacket();
+            packet.put("pollen cmd rpm", pollenCmdRpm);
+            packet.put("pollen actual rpm", pollenRawRpm);
+            packet.put("nectar cmd rpm", nectarCmdRpm);
+            packet.put("nectar actual rpm", rawRpm);
+            packet.put("target dist in", targetDistanceInches);
+            dashboard.sendTelemetryPacket(packet);
+        }
 
         String limelightStatus = "OFF";
         if (limelight != null) {

@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.acmerobotics.dashboard.FtcDashboard;
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.limelightvision.LLResult;
@@ -39,6 +41,18 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * FLOWER BAR (V3 robot, servo "flowerBar"):
  *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
  *   - Starts STOWED. The driver manages it. The intake can run with the bar STOWED.
+ *
+ * STATUS LED (goBILDA 3118-0808-0002 RGB indicator light, configured as a Servo named "statusLED"):
+ *   Ball counts come from the wall color sensor (every ball crosses it): nectar = confirmed nectar,
+ *   pollen = every other ball. Opening a launcher gate sets that launcher's count to 0.
+ *   - RED:   intake on and 4 or more balls counted (hoppers full)
+ *   - SOLID GREEN: ready to shoot (open the gates) - balls counted, intake off, target distance
+ *            between 29" and 50", aimed (below), and both launchers at their RPM
+ *   - BLINKING GREEN (0.25 s on / 0.25 s off): aim and distance good, but something else is not
+ *            ready yet (B can be released)
+ *   Aimed comes only from the heading controller: B held = SETTLED on the B aim; after B is released =
+ *   it was settled at release and is still settled holding that heading (right stick clears it).
+ *   - OFF:   otherwise
  * --------------------------------------------------------------------------------
  */
 
@@ -57,7 +71,7 @@ public class Match4TeleopPI extends LinearOpMode {
     // Last commands sent, kept here so telemetry does not read them back from the hubs (each read ~1-3 ms)
     private double frontLeftCmd = 0, frontRightCmd = 0, backLeftCmd = 0, backRightCmd = 0;
     private int pollenVelocitySent = Integer.MIN_VALUE, nectarVelocitySent = Integer.MIN_VALUE;
-    private static final double SHOOTER_RESEND_RPM = 10; // resend shooter velocity only if the command changed this much
+    private static final double SHOOTER_RESEND_RPM = 5;  // resend shooter velocity only if the command changed this much
                                                         // (distance noise makes tiny changes every loop)
     private DcMotor frontLeftDrive = null;
     private DcMotor backLeftDrive = null;
@@ -72,6 +86,27 @@ public class Match4TeleopPI extends LinearOpMode {
     private Servo     nectarGate         = null;
     private Servo     flowerBar          = null;
     private NectarRampGate nectarRampGate = null; // wall + gate color sensors and nectarHopperGateServo
+    private Servo     statusLed          = null;  // goBILDA RGB indicator light (null if not in the configuration)
+
+    // Status LED (goBILDA 3118-0808-0002): the servo position picks the color
+    private static final double LED_OFF = 0.0;
+    private static final double LED_RED = 0.279;
+    private static final double LED_GREEN = 0.500;
+    private static final int    LED_FULL_BALL_COUNT = 4;        // red at this many balls with the intake on
+    private static final double LED_READY_MIN_DIST_INCHES = 29.0; // green only when target distance is between these
+    private static final double LED_READY_MAX_DIST_INCHES = 50.0;
+    private static final double LED_READY_RPM_TOLERANCE = 40.0;   // green only when each launcher is this close to its command
+    private static final double LED_BLINK_HALF_PERIOD_SEC = 0.25; // blinking green: 0.25 s on, 0.25 s off
+    private int pollenCount = 0, nectarCount = 0;   // balls in each hopper (from the wall sensor)
+    private int lastWallBallCount = 0, lastWallNectarCount = 0;
+    // LED aim check uses only the heading controller (never the goal heading - it can disagree with the Limelight aim):
+    //   B held:     aimed = heading controller SETTLED on the B aim (TAGS, PINPOINT or TAGS HELD)
+    //   B released: aimed = B was settled at the moment of release AND the controller is still settled
+    //               holding that heading. Using the right stick clears it until the next B press.
+    private boolean ledAimReady = false;
+    private boolean bAimSettled = false;            // settled on the B aim on the last loop B was held
+    private String ledState = "OFF";                // telemetry
+    private double lastLedPosition = LED_OFF;
 
 
     // goBILDA Pinpoint Odometry Computer & Limelight 3A
@@ -160,8 +195,8 @@ public class Match4TeleopPI extends LinearOpMode {
     //   and the Pinpoint put the launcher exit is stored as an X/Y offset, smoothed. Pinpoint position + offset
     //   is used for the goal heading and distance every loop. The offset is the Pinpoint's drift, so it is never
     //   reset to 0 during TeleOp - each good reading only moves it. Bad readings are ignored.
-    //   The shooter distance is this loop's Limelight distance when there is a good reading, otherwise the
-    //   corrected Pinpoint distance.
+    //   The shooter distance always uses the corrected Pinpoint (never the Limelight directly).
+    //   The Limelight steers directly only while B is held with a good reading.
     private static final double LL_OFFSET_SMOOTHING = 0.10;           // each good reading moves the offset this fraction toward the new value
     private static final double LL_OFFSET_MAX_INCHES = 12.0;          // a reading farther than this from the Pinpoint is ignored (bad frame or wrong hive)
     private static final double LL_OFFSET_MAX_SPEED_IN_PER_SEC = 6.0; // no offset update while driving faster than this (camera delay)
@@ -217,6 +252,8 @@ public class Match4TeleopPI extends LinearOpMode {
         nectarGate = hardwareMap.get(Servo.class, "nectarGate");
         flowerBar = hardwareMap.get(Servo.class, "flowerBar");
         nectarRampGate = new NectarRampGate(hardwareMap);   // starts with the gate closed
+        statusLed = hardwareMap.tryGet(Servo.class, "statusLED"); // optional: TeleOp still runs without it
+        if (statusLed != null) statusLed.setPosition(LED_OFF);
 
         // Bulk caching: motor velocity reads on a hub share one bulk read instead of one read each
         for (LynxModule hub : hardwareMap.getAll(LynxModule.class)) {
@@ -449,6 +486,8 @@ public class Match4TeleopPI extends LinearOpMode {
 
             // Nectar hopper gate: automatic, gamepad2 X toggles it by hand
             nectarRampGate.update(runtime.milliseconds(), gamepad2.x);
+            updateBallCounts();
+            updateStatusLed(intakePower);
             double tGate = runtime.milliseconds();
 
             // Telemetry feedback
@@ -473,6 +512,68 @@ public class Match4TeleopPI extends LinearOpMode {
     }
 
     /**
+     * Ball counts from the wall color sensor (every ball crosses it on the way onto the ramp).
+     * Nectar = nectar confirmed at the wall; pollen = every other ball. A nectar is first counted as
+     * pollen when it comes into view and moves to nectar when confirmed (~100 ms later).
+     * An open launcher gate holds that launcher's count at 0.
+     */
+    private void updateBallCounts() {
+        int wallBalls = nectarRampGate.getWallBallCount();
+        int wallNectar = nectarRampGate.getWallNectarCount();
+        int newBalls = wallBalls - lastWallBallCount;
+        int newNectar = wallNectar - lastWallNectarCount;
+        lastWallBallCount = wallBalls;
+        lastWallNectarCount = wallNectar;
+
+        nectarCount += newNectar;
+        pollenCount = Math.max(0, pollenCount + newBalls - newNectar);
+
+        if (!pollenGateBlocked) pollenCount = 0;   // pollen launcher gate open: pollen hopper is being emptied
+        if (!nectarGateBlocked) nectarCount = 0;   // nectar launcher gate open: nectar hopper is being emptied
+    }
+
+    /**
+     * Status LED: RED = intake on with 4+ balls; SOLID GREEN = ready to shoot (open the gates);
+     * BLINKING GREEN = aim and distance good but something else not ready (B can be released); otherwise OFF.
+     * The shooter RPMs are the filtered values from the last telemetry update (one loop old).
+     */
+    private void updateStatusLed(double intakePower) {
+        boolean intakeOn = Math.abs(intakePower) > .2;   // same test that closes the launcher gates
+        int totalBalls = pollenCount + nectarCount;
+
+        double pollenCmdRpm = pollenShooterSpeed * 60.0 / 28;
+        double nectarCmdRpm = nectarShooterSpeed * 60.0 / 28;
+        boolean rpmReady = shooteron
+                && Math.abs(pollenFilteredShooterRpm - pollenCmdRpm) <= LED_READY_RPM_TOLERANCE
+                && Math.abs(nectarFilteredShooterRpm - nectarCmdRpm) <= LED_READY_RPM_TOLERANCE;
+        boolean distanceReady = targetDistanceInches > LED_READY_MIN_DIST_INCHES
+                && targetDistanceInches < LED_READY_MAX_DIST_INCHES;
+        boolean aimReady = ledAimReady;   // from the heading controller (see driveFieldOriented)
+
+        double ledPosition;
+        if (intakeOn && totalBalls >= LED_FULL_BALL_COUNT) {
+            ledPosition = LED_RED;
+            ledState = "RED (full)";
+        } else if (!intakeOn && totalBalls > 0 && distanceReady && aimReady && rpmReady) {
+            ledPosition = LED_GREEN;
+            ledState = "GREEN (ready - open gates)";
+        } else if (distanceReady && aimReady) {
+            // Aim and distance good, something else not ready yet: blink (B can be released)
+            boolean blinkOn = ((long) (runtime.seconds() / LED_BLINK_HALF_PERIOD_SEC)) % 2 == 0;
+            ledPosition = blinkOn ? LED_GREEN : LED_OFF;
+            ledState = "BLINK GREEN (aimed)";
+        } else {
+            ledPosition = LED_OFF;
+            ledState = "OFF";
+        }
+        // Only send a change (each setPosition goes to the hub)
+        if (statusLed != null && ledPosition != lastLedPosition) {
+            statusLed.setPosition(ledPosition);
+            lastLedPosition = ledPosition;
+        }
+    }
+
+    /**
      * Updates telemetry data for Pinpoint pose, target heading, shooter speed, and status.
      * @param status Current status message
      */
@@ -482,8 +583,23 @@ public class Match4TeleopPI extends LinearOpMode {
         int nectarCmdRpm = shooteron ? nectarShooterSpeed * 60 / 28 : 0;
         double rawRpm = pollenShooter.getVelocity() * 60 / 28;
         pollenFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - pollenFilteredShooterRpm);
+        double pollenRawRpm = rawRpm;
         rawRpm = nectarShooter.getVelocity() * 60 / 28;
         nectarFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - nectarFilteredShooterRpm);
+
+        // FTC Dashboard graph (Graph tab): launcher RPM every loop. Raw (unfiltered) actual RPM shows the
+        // dip when a ball goes through and the recovery. Over USB: adb forward tcp:8080 tcp:8080 and
+        // tcp:8000 tcp:8000, then http://localhost:8080/dash. Nothing happens if no laptop is connected.
+        FtcDashboard dashboard = FtcDashboard.getInstance();
+        if (dashboard != null) {
+            TelemetryPacket packet = new TelemetryPacket();
+            packet.put("pollen cmd rpm", pollenCmdRpm);
+            packet.put("pollen actual rpm", pollenRawRpm);
+            packet.put("nectar cmd rpm", nectarCmdRpm);
+            packet.put("nectar actual rpm", rawRpm);
+            packet.put("target dist in", targetDistanceInches);
+            dashboard.sendTelemetryPacket(packet);
+        }
 
         String limelightStatus = "OFF";
         if (limelight != null) {
@@ -504,7 +620,10 @@ public class Match4TeleopPI extends LinearOpMode {
                 pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
-        telemetry.addData("Turn hold", "%s   pwr %.3f   I %.3f", headingSettled ? "SETTLED" : "CORRECTING", lastYaw, headingI);
+        telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
+                statusLed == null ? "NOT CONFIGURED" : ledState, pollenCount + nectarCount, pollenCount, nectarCount,
+                ledAimReady ? "OK" : "--");
+        telemetry.addData("Turn hold","%s   pwr %.3f   I %.3f", headingSettled ? "SETTLED" : "CORRECTING", lastYaw, headingI);
         telemetry.addData("LL offset", "X %.1f  Y %.1f in   (%d updates)", llOffsetX, llOffsetY, llOffsetUpdates);
         telemetry.addData("Loop", "work avg %.1f  max %.1f ms   slow %d of %d", avgWorkMs, maxWorkMs, slowLoops, loopCount);
 
@@ -541,11 +660,9 @@ public class Match4TeleopPI extends LinearOpMode {
 
         // Always calculate heading and distance to the goal from the Pinpoint position + Limelight offset, so the
         // shooter RPM tracks distance all the time. The heading is only used for steering while B is held.
+        // (also sets targetDistanceInches: the shooter distance is always the corrected Pinpoint distance -
+        // smooth, no camera delay while driving, and no jump when tags come and go)
         goalHeading = calculateHeadingForLauncherAim(pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), robotHeading);
-        // Shooter distance: this loop's Limelight distance when there is a good reading
-        if (llReadingGood) {
-            targetDistanceInches = llDistanceInches;
-        }
 
         // Left stick field-oriented requests
         double fieldForward = -gamepad1.left_stick_y; // +1 = Move in +X field direction (away from driver)
@@ -645,6 +762,15 @@ public class Match4TeleopPI extends LinearOpMode {
             yaw = Math.max(-effectiveMaxTurnPower, Math.min(effectiveMaxTurnPower, yaw));
         }
         lastYaw = yaw;
+
+        // Status LED aim check, from the heading controller only (see ledAimReady)
+        if (gamepad1.b) {
+            bAimSettled = headingSettled;           // on the release loop this still holds the last B-held value
+            ledAimReady = headingSettled;
+        } else {
+            if (rightStickMag > 0.2) bAimSettled = false;  // driver turned by hand: no longer the B aim
+            ledAimReady = bAimSettled && headingSettled;
+        }
 
         // Combine joystick requests for Mecanum wheel powers
         double frontLeftPower = robotAxial - robotStrafeLeft - yaw;
