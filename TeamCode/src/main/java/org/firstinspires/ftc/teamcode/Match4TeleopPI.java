@@ -46,13 +46,15 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *   Ball counts come from the wall color sensor (every ball crosses it): nectar = confirmed nectar,
  *   pollen = every other ball. Opening a launcher gate sets that launcher's count to 0.
  *   - RED:   intake on and 4 or more balls counted (hoppers full)
- *   - SOLID GREEN: ready to shoot (open the gates) - balls counted, intake off, target distance
+ *   - SOLID GREEN: ready to shoot (open the gates) - intake off (any ball count, even 0), target distance
  *            between 29" and 50", aimed (below), and both launchers at their RPM
  *   - BLINKING GREEN (0.25 s on / 0.25 s off): aim and distance good, but something else is not
  *            ready yet (B can be released)
  *   Aimed comes only from the heading controller: B held = SETTLED on the B aim; after B is released =
  *   it was settled at release and is still settled holding that heading (right stick clears it).
  *   - OFF:   otherwise
+ *   Before PLAY (INIT loop): solid alliance color - RED, BLUE, or GREEN for NONE. The rules above
+ *   start when PLAY is pressed.
  * --------------------------------------------------------------------------------
  */
 
@@ -92,6 +94,7 @@ public class Match4TeleopPI extends LinearOpMode {
     private static final double LED_OFF = 0.0;
     private static final double LED_RED = 0.279;
     private static final double LED_GREEN = 0.500;
+    private static final double LED_BLUE = 0.611;
     private static final int    LED_FULL_BALL_COUNT = 4;        // red at this many balls with the intake on
     private static final double LED_READY_MIN_DIST_INCHES = 29.0; // green only when target distance is between these
     private static final double LED_READY_MAX_DIST_INCHES = 50.0;
@@ -341,6 +344,7 @@ public class Match4TeleopPI extends LinearOpMode {
                 }
             }
 
+            showAllianceLed();
             updateTelemetry(initStatus);
             sleep(20);
         }
@@ -534,6 +538,26 @@ public class Match4TeleopPI extends LinearOpMode {
     }
 
     /**
+     * Status LED before PLAY: solid alliance color (RED, BLUE, or GREEN for NONE).
+     * Sent every INIT loop. lastLedPosition is kept in step so the PLAY rules send only changes.
+     */
+    private void showAllianceLed() {
+        double ledPosition;
+        if (allianceColor.equals("RED")) {
+            ledPosition = LED_RED;
+        } else if (allianceColor.equals("BLUE")) {
+            ledPosition = LED_BLUE;
+        } else {
+            ledPosition = LED_GREEN;   // NONE
+        }
+        ledState = "ALLIANCE " + allianceColor;
+        if (statusLed != null) {
+            statusLed.setPosition(ledPosition);
+            lastLedPosition = ledPosition;
+        }
+    }
+
+    /**
      * Status LED: RED = intake on with 4+ balls; SOLID GREEN = ready to shoot (open the gates);
      * BLINKING GREEN = aim and distance good but something else not ready (B can be released); otherwise OFF.
      * The shooter RPMs are the filtered values from the last telemetry update (one loop old).
@@ -555,7 +579,7 @@ public class Match4TeleopPI extends LinearOpMode {
         if (intakeOn && totalBalls >= LED_FULL_BALL_COUNT) {
             ledPosition = LED_RED;
             ledState = "RED (full)";
-        } else if (!intakeOn && totalBalls > 0 && distanceReady && aimReady && rpmReady) {
+        } else if (!intakeOn && distanceReady && aimReady && rpmReady) {   // no ball count required
             ledPosition = LED_GREEN;
             ledState = "GREEN (ready - open gates)";
         } else if (distanceReady && aimReady) {

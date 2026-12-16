@@ -37,6 +37,20 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * FLOWER BAR (V3 robot, servo "flowerBar"):
  *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
  *   - Starts STOWED. The driver manages it. The intake can run with the bar STOWED.
+ *
+ * STATUS LED (goBILDA 3118-0808-0002 RGB indicator light, configured as a Servo named "statusLED"):
+ *   Ball counts come from the wall color sensor (every ball crosses it): nectar = confirmed nectar,
+ *   pollen = every other ball. Opening a launcher gate sets that launcher's count to 0.
+ *   - RED:   intake on and 4 or more balls counted (hoppers full)
+ *   - SOLID GREEN: ready to shoot (open the gates) - intake off (any ball count, even 0), target distance
+ *            between 29" and 50", aimed (below), and both launchers at their RPM
+ *   - BLINKING GREEN (0.25 s on / 0.25 s off): aim and distance good, but something else is not
+ *            ready yet (B can be released)
+ *   Aimed comes only from the heading controller: B held = holding (within the 2 deg tolerance) on the B aim;
+ *   after B is released = it was holding at release and is still holding that heading (right stick clears it).
+ *   - OFF:   otherwise
+ *   Before PLAY (INIT loop): solid alliance color - RED, BLUE, or GREEN for NONE. The rules above
+ *   start when PLAY is pressed.
  * --------------------------------------------------------------------------------
  */
 
@@ -70,6 +84,29 @@ public class Match4Teleop extends LinearOpMode {
     private Servo     nectarGate         = null;
     private Servo     flowerBar          = null;
     private NectarRampGate nectarRampGate = null; // wall + gate color sensors and nectarHopperGateServo
+    private Servo     statusLed          = null;  // goBILDA RGB indicator light (null if not in the configuration)
+
+    // Status LED (goBILDA 3118-0808-0002): the servo position picks the color
+    private static final double LED_OFF = 0.0;
+    private static final double LED_RED = 0.279;
+    private static final double LED_GREEN = 0.500;
+    private static final double LED_BLUE = 0.611;
+    private static final int    LED_FULL_BALL_COUNT = 4;        // red at this many balls with the intake on
+    private static final double LED_READY_MIN_DIST_INCHES = 29.0; // green only when target distance is between these
+    private static final double LED_READY_MAX_DIST_INCHES = 50.0;
+    private static final double LED_READY_RPM_TOLERANCE = 40.0;   // green only when each launcher is this close to its command
+    private static final double LED_BLINK_HALF_PERIOD_SEC = 0.25; // blinking green: 0.25 s on, 0.25 s off
+    private int pollenCount = 0, nectarCount = 0;   // balls in each hopper (from the wall sensor)
+    private int lastWallBallCount = 0, lastWallNectarCount = 0;
+    // LED aim check uses only the heading controller (never the goal heading - it can disagree with the Limelight aim):
+    //   B held:     aimed = heading controller holding (within HEADING_TOLERANCE_DEGREES) on the B aim (TAGS, PINPOINT or TAGS HELD)
+    //   B released: aimed = B was settled at the moment of release AND the controller is still holding
+    //               holding that heading. Using the right stick clears it until the next B press.
+    private boolean ledAimReady = false;
+    private boolean headingSettled = false;         // heading error inside HEADING_TOLERANCE_DEGREES (yaw 0)
+    private boolean bAimSettled = false;            // settled on the B aim on the last loop B was held
+    private String ledState = "OFF";                // telemetry
+    private double lastLedPosition = LED_OFF;
 
 
     // goBILDA Pinpoint Odometry Computer & Limelight 3A
@@ -181,6 +218,8 @@ public class Match4Teleop extends LinearOpMode {
         nectarGate = hardwareMap.get(Servo.class, "nectarGate");
         flowerBar = hardwareMap.get(Servo.class, "flowerBar");
         nectarRampGate = new NectarRampGate(hardwareMap);   // starts with the gate closed
+        statusLed = hardwareMap.tryGet(Servo.class, "statusLED"); // optional: TeleOp still runs without it
+        if (statusLed != null) statusLed.setPosition(LED_OFF);
 
         // Bulk caching: motor velocity reads on a hub share one bulk read instead of one read each
         for (LynxModule hub : hardwareMap.getAll(LynxModule.class)) {
@@ -267,6 +306,7 @@ public class Match4Teleop extends LinearOpMode {
                 }
             }
 
+            showAllianceLed();
             updateTelemetry(initStatus);
             sleep(20);
         }
@@ -413,6 +453,8 @@ public class Match4Teleop extends LinearOpMode {
 
             // Nectar hopper gate: automatic, gamepad2 X toggles it by hand
             nectarRampGate.update(runtime.milliseconds(), gamepad2.x);
+            updateBallCounts();
+            updateStatusLed(intakePower);
             double tGate = runtime.milliseconds();
 
             // Telemetry feedback
@@ -433,6 +475,88 @@ public class Match4Teleop extends LinearOpMode {
             }
             double remaining = loopStart + LOOP_MS - runtime.milliseconds();
             if (remaining > 1) sleep((long) remaining);
+        }
+    }
+
+    /**
+     * Ball counts from the wall color sensor (every ball crosses it on the way onto the ramp).
+     * Nectar = nectar confirmed at the wall; pollen = every other ball. A nectar is first counted as
+     * pollen when it comes into view and moves to nectar when confirmed (~100 ms later).
+     * An open launcher gate holds that launcher's count at 0.
+     */
+    private void updateBallCounts() {
+        int wallBalls = nectarRampGate.getWallBallCount();
+        int wallNectar = nectarRampGate.getWallNectarCount();
+        int newBalls = wallBalls - lastWallBallCount;
+        int newNectar = wallNectar - lastWallNectarCount;
+        lastWallBallCount = wallBalls;
+        lastWallNectarCount = wallNectar;
+
+        nectarCount += newNectar;
+        pollenCount = Math.max(0, pollenCount + newBalls - newNectar);
+
+        if (!pollenGateBlocked) pollenCount = 0;   // pollen launcher gate open: pollen hopper is being emptied
+        if (!nectarGateBlocked) nectarCount = 0;   // nectar launcher gate open: nectar hopper is being emptied
+    }
+
+    /**
+     * Status LED before PLAY: solid alliance color (RED, BLUE, or GREEN for NONE).
+     * Sent every INIT loop. lastLedPosition is kept in step so the PLAY rules send only changes.
+     */
+    private void showAllianceLed() {
+        double ledPosition;
+        if (allianceColor.equals("RED")) {
+            ledPosition = LED_RED;
+        } else if (allianceColor.equals("BLUE")) {
+            ledPosition = LED_BLUE;
+        } else {
+            ledPosition = LED_GREEN;   // NONE
+        }
+        ledState = "ALLIANCE " + allianceColor;
+        if (statusLed != null) {
+            statusLed.setPosition(ledPosition);
+            lastLedPosition = ledPosition;
+        }
+    }
+
+    /**
+     * Status LED: RED = intake on with 4+ balls; SOLID GREEN = ready to shoot (open the gates);
+     * BLINKING GREEN = aim and distance good but something else not ready (B can be released); otherwise OFF.
+     * The shooter RPMs are the filtered values from the last telemetry update (one loop old).
+     */
+    private void updateStatusLed(double intakePower) {
+        boolean intakeOn = Math.abs(intakePower) > .2;   // same test that closes the launcher gates
+        int totalBalls = pollenCount + nectarCount;
+
+        double pollenCmdRpm = pollenShooterSpeed * 60.0 / 28;
+        double nectarCmdRpm = nectarShooterSpeed * 60.0 / 28;
+        boolean rpmReady = shooteron
+                && Math.abs(pollenFilteredShooterRpm - pollenCmdRpm) <= LED_READY_RPM_TOLERANCE
+                && Math.abs(nectarFilteredShooterRpm - nectarCmdRpm) <= LED_READY_RPM_TOLERANCE;
+        boolean distanceReady = targetDistanceInches > LED_READY_MIN_DIST_INCHES
+                && targetDistanceInches < LED_READY_MAX_DIST_INCHES;
+        boolean aimReady = ledAimReady;   // from the heading controller (see driveFieldOriented)
+
+        double ledPosition;
+        if (intakeOn && totalBalls >= LED_FULL_BALL_COUNT) {
+            ledPosition = LED_RED;
+            ledState = "RED (full)";
+        } else if (!intakeOn && distanceReady && aimReady && rpmReady) {   // no ball count required
+            ledPosition = LED_GREEN;
+            ledState = "GREEN (ready - open gates)";
+        } else if (distanceReady && aimReady) {
+            // Aim and distance good, something else not ready yet: blink (B can be released)
+            boolean blinkOn = ((long) (runtime.seconds() / LED_BLINK_HALF_PERIOD_SEC)) % 2 == 0;
+            ledPosition = blinkOn ? LED_GREEN : LED_OFF;
+            ledState = "BLINK GREEN (aimed)";
+        } else {
+            ledPosition = LED_OFF;
+            ledState = "OFF";
+        }
+        // Only send a change (each setPosition goes to the hub)
+        if (statusLed != null && ledPosition != lastLedPosition) {
+            statusLed.setPosition(ledPosition);
+            lastLedPosition = ledPosition;
         }
     }
 
@@ -476,6 +600,9 @@ public class Match4Teleop extends LinearOpMode {
         telemetry.addData("Alliance / Aim", "%s%s   aim %s   tags %s", allianceColor,
                 allianceFromAuto ? " (Auto)" : "", aimMethod, limelightStatus);
         telemetry.addData("Target dist", "%.1f in", targetDistanceInches);
+        telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
+                statusLed == null ? "NOT CONFIGURED" : ledState, pollenCount + nectarCount, pollenCount, nectarCount,
+                ledAimReady ? "OK" : "--");
         telemetry.addData("Pollen RPM", "cmd %d  actual %.0f  gain %.2f", pollenCmdRpm, pollenFilteredShooterRpm, pollenShooterRPMGain);
         telemetry.addData("Nectar RPM", "cmd %d  actual %.0f  gain %.2f", nectarCmdRpm, nectarFilteredShooterRpm, nectarShooterRPMGain);
         Pose2D pose = pinpoint.getPosition();
@@ -580,7 +707,8 @@ public class Match4Teleop extends LinearOpMode {
         double effectiveMaxTurnPower = MAX_TURN_POWER * aggression;
 
         double yaw;
-        if (Math.abs(Math.toDegrees(headingError)) < HEADING_TOLERANCE_DEGREES) {
+        headingSettled = Math.abs(Math.toDegrees(headingError)) < HEADING_TOLERANCE_DEGREES;
+        if (headingSettled) {
             yaw = 0;
         } else {
             double rawYaw = headingError * effectiveKp;
@@ -589,6 +717,15 @@ public class Match4Teleop extends LinearOpMode {
                 rawYaw = Math.signum(headingError) * MIN_TURN_POWER;
             }
             yaw = rawYaw;
+        }
+
+        // Status LED aim check, from the heading controller only (see ledAimReady)
+        if (gamepad1.b) {
+            bAimSettled = headingSettled;           // on the release loop this still holds the last B-held value
+            ledAimReady = headingSettled;
+        } else {
+            if (rightStickMag > 0.2) bAimSettled = false;  // driver turned by hand: no longer the B aim
+            ledAimReady = bAimSettled && headingSettled;
         }
 
         // Combine joystick requests for Mecanum wheel powers
