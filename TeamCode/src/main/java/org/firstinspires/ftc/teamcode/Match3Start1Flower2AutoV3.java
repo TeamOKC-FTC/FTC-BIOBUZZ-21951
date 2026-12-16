@@ -22,7 +22,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * Match 3 Autonomous OpMode: starts at Start 1, gets pollen at the Start 2 flower (F2).
  * Built from Match3Start2FlowerAutonomousV3 (flower, hive check and park are unchanged).
  *   1. Shoot from the Start 1 start position (same as Match3Start1FlowerAutonomousV3).
- *   2. Get pollen at F2 (flippers open, flower bar GATHERING, intake on, 3 sec pause),
+ *   2. Get pollen at F2 (flippers open, flower bar GATHERING, intake on, drive hard into the
+ *      flower, back off 1/4 in., cycle the bar),
  *      back away with the intake still on.
  *   3. Drive to the Start 2 shoot position and check the hive.
  *      - Hive up:   shoot, then park as Start 2 does (through the flower back-away point).
@@ -124,13 +125,13 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
     private double autoStartYInches =  -71.0+9.0;
     private double autoStartHeadingDegrees = -90.0;
 
-    // Flower F2 entry (step 5). Flower center Y = -24; robot center 2 in. to the RIGHT of it
+    // Flower F2 entry point (no step drives here: the approach and back-out points are offsets from it). Flower center Y = -24; robot center 2 in. to the RIGHT of it
     // (facing 180, robot right = +Y) for the new bar
     private double flowerXInches = -60.0-2.0;
     private double flowerYInches = -24.0+1.5;
     private double flowerHeadingDegrees = 180.0; // flower entry is always the nearest of 0, 90, 180, -90
 
-    // Flower approach (step 3) and back-out pass-through (step 8): this far +X of the flower entry
+    // Flower approach (step 2) and back-out pass-through (step 8): this far +X of the flower entry
     private static final double FLOWER_APPROACH_OFFSET_INCHES = 14.0;
     private double flowerApproachXInches = flowerXInches + FLOWER_APPROACH_OFFSET_INCHES;
     private double flowerApproachYInches = flowerYInches;
@@ -144,25 +145,25 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
     private double shootHeadingDegrees = -90.0 - 20.0;     // -110
 
     // ---- Hive up: Start 2 park ----
-    // Pass-through on the way to park (step 13, both paths), already turned to the park heading
+    // Pass-through on the way to park (step 12, both paths), already turned to the park heading
     private double start2ParkPassXInches = flowerXInches + FLOWER_APPROACH_OFFSET_INCHES;
     private double start2ParkPassYInches = flowerYInches;
     private double start2ParkPassHeadingDegrees = -90.0;
 
-    // Start 2 park, facing the audience - EVERY path ends here (step 14, and step 24 on the hive-down path).
-    // The hive-down path also passes through this point on the way to the Start 3 shot (step 19),
+    // Start 2 park, facing the audience - EVERY path ends here (step 18).
+    // The hive-down path also passes through this point on the way to the Start 3 shot (step 13),
     // already turned to face the back wall (start3ApproachHeadingDegrees).
     private double start2ParkXInches = -71.0+5.0+9.0;
     private double start2ParkYInches =  24.0+4.0-9.0;
     private double start2ParkHeadingDegrees = -90.0;
 
     // ---- Hive down (or no alliance seen): Start 3 shot, then the Start 2 park above ----
-    // Start 3 approach / off-wall point W3 (steps 20 and 23, pass-through) - same as Match3Start3FlowerAutoV3
+    // Start 3 approach / off-wall point W3 (steps 14 and 17, pass-through) - same as Match3Start3FlowerAutoV3
     private double start3ApproachXInches = -24.0+3.0+9.0;          // -12.0
     private double start3ApproachYInches = (71.0-9.0) - 8.0;       // 54.0
     private double start3ApproachHeadingDegrees = 90.0;
 
-    // Start 3 shoot point (steps 21-22) - same as Match3Start3FlowerAutoV3 2nd shot
+    // Start 3 shoot point (steps 15-16) - same as Match3Start3FlowerAutoV3 2nd shot
     // (Start 3 start pose 1 in. off the wall, turned to 85 deg)
     private double start3ShootXInches = -24.0+3.0+9.0;             // -12.0
     private double start3ShootYInches = (71.0-9.0) - 1.0;          // 61.0
@@ -171,7 +172,17 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
 
     // Flower pollen retrieval tuning
     private static final double FLOWER_BAR_MOVE_MS = 500;     // time allowed for the bar to reach GATHERING before driving into the flower
-    private static final double FLOWER_GATHER_DWELL_MS = 2000; // pause in the flower with the bar GATHERING and intake on (replaces flipper cycling)
+    private static final double FLOWER_GATHER_DWELL_MS = 1600; // pause in the flower with the bar GATHERING and intake on; = bar cycle time (4 x 2 x 200 ms), so no idle time after the last cycle
+
+    // Flower back-off: after stalling against the flower, back straight up this far so the
+    // brakes stop pressing the bar into the flower and the bar can cycle.
+    private static final double FLOWER_BACKOFF_INCHES = 0.25;     // distance to back off from the stalled position
+    private static final double FLOWER_BACKOFF_POWER = 0.20;      // just above the 0.17 static-friction floor
+    private static final double FLOWER_BACKOFF_TIMEOUT_MS = 250;  // give up after this long even if not 0.25 in. yet
+    private boolean backoffActive = false;
+    private double backoffStartXInches;
+    private double backoffStartYInches;
+    private double backoffStartTimeMs;
 
     // Heading correction tuning
     private static final double MIN_TURN_POWER = 0.17; // measured minimum power to overcome drivetrain static friction
@@ -182,6 +193,26 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
     private static final double AXIAL_KP = 0.027;          // power per inch of forward/back error
     private static final double AXIAL_MIN_POWER = 0.15;    // floor so the last few inches don't crawl (was 0.12)
     private static final double AXIAL_MAX_POWER = 0.6;     // power ceiling
+
+    // Drive into the flower (driveUntilStall): straight forward at a fixed power, no heading
+    // correction (the open flippers hit the wall and square the robot up), until it stalls.
+    // Placed after AXIAL_MIN_POWER because Java won't let a constant use one declared below it.
+    private static final double STALL_PUSH_POWER = AXIAL_MIN_POWER + 0.10; // 0.25 push power (kept low for initial testing; planned 0.30 = +0.15)
+    private static final double STALL_ARM_INCHES = 3.0;        // must travel this far before a stall can be detected (a slow start can't trigger it)
+    private static final double STALL_CONFIRM_MS = 100;        // speed must stay under STOP_VELOCITY_THRESHOLD this long to count as a stall
+    private static final double STALL_HEADING_CHANGE_DEG = 5.0; // once armed, heading this far off the start AND less square to the wall = hit off center and rotating: stop
+    private static final double FLOWER_PUSH_MS = 200;          // keep pushing this long after the stall, to press firmly into the flower
+    private static final double FLOWER_DRIVE_IN_TIMEOUT_MS = 1500; // backup: end the drive-in after this long no matter what
+    private boolean stallDriveActive = false;
+    private boolean stallArmed = false;
+    private double stallDriveStartXInches;
+    private double stallDriveStartYInches;
+    private double stallDriveStartTimeMs;
+    private double stallDriveStartHeadingRad;
+    private double stallDriveStartSquareErrorDeg;               // how far off square to the wall the robot was at the start
+    private double stallSlowSinceMs = -1;
+    private double stallDetectedAtMs = -1;
+    private String stallDriveResult = "-";                     // telemetry: how the last drive-in ended
 
     // Strafe (left/right) control tuning for moveToWaypoint.
     private static final double STRAFE_KP = 0.035;         // power per inch of left/right error
@@ -407,6 +438,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
         telemetry.addData("Heading (deg)", pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Target Distance (in)", "%.1f", targetDistanceInches);
         telemetry.addData("Auto Step", autoStep);
+        telemetry.addData("Flower drive-in", stallDriveResult);
         telemetry.addData("Hive Tags Seen", hiveTagCount);
         telemetry.addData("RPMcommand=", pollenShooterSpeed * 60 / 28);
         telemetry.addData("RPMActual=", pollenFilteredRPM);
@@ -570,6 +602,129 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
         return false;
     }
 
+    /**
+     * Non-blocking: call every loop until it returns true (same pattern as moveToWaypoint).
+     * Drives straight forward (robot-relative) at the given power with no heading correction.
+     *   1. No stall check until the robot has moved STALL_ARM_INCHES from where it started,
+     *      so a slow start is never mistaken for a stall.
+     *   2. Once armed, speed under STOP_VELOCITY_THRESHOLD_INCHES_PER_SEC for STALL_CONFIRM_MS = stalled.
+     *   3. Keeps pushing for FLOWER_PUSH_MS after the stall, then stops the drive motors.
+     *   Also once armed: if the heading turns more than STALL_HEADING_CHANGE_DEG from the start
+     *   AND the robot is now less square to the wall (wallSquareHeadingDeg) than at the start,
+     *   it hit the flower off center and is rotating instead of stalling. Stop right away
+     *   (no extra push, which would only rotate it further). A turn that makes the robot MORE
+     *   square (the open flippers squaring it up on the wall) is ignored.
+     * timeoutMs is a backup in case the robot never moves far enough to arm, or never stalls.
+     */
+    private boolean driveUntilStall(double power, double timeoutMs, double wallSquareHeadingDeg) {
+        double nowMs = runtime.milliseconds();
+        Pose2D pose = pinpoint.getPosition();
+        double currentXInches = pose.getX(DistanceUnit.INCH);
+        double currentYInches = pose.getY(DistanceUnit.INCH);
+
+        if (!stallDriveActive) {
+            // First call: remember where the drive-in started
+            stallDriveActive = true;
+            stallArmed = false;
+            stallDriveStartXInches = currentXInches;
+            stallDriveStartYInches = currentYInches;
+            stallDriveStartTimeMs = nowMs;
+            stallDriveStartHeadingRad = pose.getHeading(AngleUnit.RADIANS);
+            stallDriveStartSquareErrorDeg = Math.abs(Math.toDegrees(AngleUnit.normalizeRadians(
+                    stallDriveStartHeadingRad - Math.toRadians(wallSquareHeadingDeg))));
+            stallSlowSinceMs = -1;
+            stallDetectedAtMs = -1;
+            stallDriveResult = "driving";
+        }
+
+        double elapsedMs = nowMs - stallDriveStartTimeMs;
+        if (elapsedMs >= timeoutMs) {
+            stopAllDriveMotors(false);
+            stallDriveActive = false;
+            stallDriveResult = String.format("TIMEOUT at %.0f ms (armed=%b)", elapsedMs, stallArmed);
+            return true;
+        }
+
+        if (stallDetectedAtMs < 0) {
+            // Arm the stall check only after the robot has really moved
+            double movedInches = Math.hypot(currentXInches - stallDriveStartXInches, currentYInches - stallDriveStartYInches);
+            if (!stallArmed && movedInches >= STALL_ARM_INCHES) {
+                stallArmed = true;
+            }
+            if (stallArmed) {
+                // Hit off center: the robot rotates away from square instead of stalling
+                double currentHeadingRad = pose.getHeading(AngleUnit.RADIANS);
+                double headingChangeDeg = Math.abs(Math.toDegrees(AngleUnit.normalizeRadians(
+                        currentHeadingRad - stallDriveStartHeadingRad)));
+                double squareErrorDeg = Math.abs(Math.toDegrees(AngleUnit.normalizeRadians(
+                        currentHeadingRad - Math.toRadians(wallSquareHeadingDeg))));
+                if (headingChangeDeg > STALL_HEADING_CHANGE_DEG && squareErrorDeg > stallDriveStartSquareErrorDeg) {
+                    stopAllDriveMotors(false);
+                    stallDriveActive = false;
+                    stallDriveResult = String.format("ROTATED %.1f deg (%.1f off square) at %.0f ms", headingChangeDeg, squareErrorDeg, elapsedMs);
+                    return true;
+                }
+                double speedInchesPerSec = Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH));
+                if (speedInchesPerSec < STOP_VELOCITY_THRESHOLD_INCHES_PER_SEC) {
+                    if (stallSlowSinceMs < 0) {
+                        stallSlowSinceMs = nowMs;
+                    }
+                    if (nowMs - stallSlowSinceMs >= STALL_CONFIRM_MS) {
+                        stallDetectedAtMs = nowMs; // stalled against the flower - start the push
+                    }
+                } else {
+                    stallSlowSinceMs = -1;
+                }
+            }
+        } else if (nowMs - stallDetectedAtMs >= FLOWER_PUSH_MS) {
+            stopAllDriveMotors(false);
+            stallDriveActive = false;
+            stallDriveResult = String.format("STALL at %.0f ms", stallDetectedAtMs - stallDriveStartTimeMs);
+            return true;
+        }
+
+        // Straight forward, same power on all four wheels (no heading correction)
+        frontLeftDrive.setPower(power);
+        frontRightDrive.setPower(power);
+        backLeftDrive.setPower(power);
+        backRightDrive.setPower(power);
+        return false;
+    }
+
+    /**
+     * Non-blocking: call every loop until it returns true (same pattern as moveToWaypoint).
+     * Drives straight backward (robot-relative) until the robot is distanceInches from where
+     * it was on the first call, or timeoutMs runs out, then stops the drive motors.
+     */
+    private boolean backOffFromStall(double distanceInches, double power, double timeoutMs) {
+        double nowMs = runtime.milliseconds();
+        Pose2D pose = pinpoint.getPosition();
+        double currentXInches = pose.getX(DistanceUnit.INCH);
+        double currentYInches = pose.getY(DistanceUnit.INCH);
+
+        if (!backoffActive) {
+            // First call: remember where the robot stalled
+            backoffActive = true;
+            backoffStartXInches = currentXInches;
+            backoffStartYInches = currentYInches;
+            backoffStartTimeMs = nowMs;
+        }
+
+        double movedInches = Math.hypot(currentXInches - backoffStartXInches, currentYInches - backoffStartYInches);
+        if (movedInches >= distanceInches || (nowMs - backoffStartTimeMs) >= timeoutMs) {
+            stopAllDriveMotors(false); // brakes now just hold position, no longer pressing the bar
+            backoffActive = false;
+            return true;
+        }
+
+        // Straight back, robot-relative, so this works for any flower heading
+        frontLeftDrive.setPower(-power);
+        frontRightDrive.setPower(-power);
+        backLeftDrive.setPower(-power);
+        backRightDrive.setPower(-power);
+        return false;
+    }
+
     private void updateShooterRpmFilter() {
         double rawRpm = pollenShooter.getVelocity() * 60.0 / 28.0;
         pollenFilteredRPM += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - pollenFilteredRPM);
@@ -608,12 +763,12 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
             case 1:
                 // First shot, from the Start 1 start position (no move first)
                 if (runShot(nowMs, elapsedInStep, FIRST_SHOT_MAX_RPM_WAIT_MS)) {
-                    jumpToStep(3);
+                    advanceStep();
                 }
                 break;
 
             // ---- Flower pollen retrieval ----
-            case 3:
+            case 2:
                 // Flower approach point: FLOWER_APPROACH_OFFSET_INCHES +X of the flower, facing the
                 // flower. Precise full stop, so the drive into the flower is straight in. Bar stays STOWED.
                 if (moveToWaypoint(flowerHeadingDegrees, flowerApproachXInches, flowerApproachYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
@@ -625,7 +780,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 4:
+            case 3:
                 // Just before the flower entry move: open both flippers, bar to GATHERING, intake on.
                 // Wait for the bar to finish moving before driving into the flower.
                 rightFlipper.setPosition(flipperRightOpenPosition);
@@ -637,12 +792,19 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 5:
-                if (moveToWaypoint(flowerHeadingDegrees, flowerXInches, flowerYInches, 1500, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+            case 4:
+                // Drive into the flower: straight forward at STALL_PUSH_POWER until the robot stalls
+                // against the back of the flower, then push FLOWER_PUSH_MS more. No heading correction:
+                // the open flippers hit the wall and square the robot up.
+                if (driveUntilStall(STALL_PUSH_POWER, FLOWER_DRIVE_IN_TIMEOUT_MS, flowerHeadingDegrees)) {
                     advanceStep();
                 }
-                if (elapsedInStep >= 8000.0) {
-                    stopAllDriveMotors(false);
+                break;
+
+            case 5:
+                // Back off FLOWER_BACKOFF_INCHES from the stalled position. The brakes hold the
+                // robot pressed against the flower, which pins the bar so it can't cycle.
+                if (backOffFromStall(FLOWER_BACKOFF_INCHES, FLOWER_BACKOFF_POWER, FLOWER_BACKOFF_TIMEOUT_MS)) {
                     advanceStep();
                 }
                 break;
@@ -677,7 +839,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 // Back away from the flower. Pass-through point: no full stop, robot carries straight
                 // into the drive back to the shoot position (step 9). Once out of the flower: intake off,
                 // bar to STOWED before the turn toward the shoot position (no more intake this auto).
-                if (moveToWaypoint(flowerHeadingDegrees, flowerBackOutXInches, flowerBackOutYInches, 3000, true, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flowerHeadingDegrees, flowerBackOutXInches, flowerBackOutYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
                     intake.setPower(0.0);
                     flowerBar.setPosition(flowerBarStowedPosition);
                     advanceStep();
@@ -694,7 +856,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
             case 9:
                 // Spin the shooter up while driving to the Start 2 shoot position. Bar already STOWED (step 8).
                 // No alliance detected: the hive can't be checked, so assume it went down after the
-                // 1st volley - skip the hive check and take the hive-down path (step 13, then Start 3 shot).
+                // 1st volley - skip the hive check and take the hive-down path (step 12, then Start 3 shot).
                 shooterOn = true;
                 if (moveToWaypoint(shootHeadingDegrees, shootXInches, shootYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)
                         || elapsedInStep >= 8000.0) {
@@ -702,7 +864,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                     hiveTagsSeenSinceMs = -1;
                     if (allianceColor.equals("NONE")) {
                         hiveDown = true;
-                        jumpToStep(13);
+                        jumpToStep(12);
                     } else {
                         advanceStep();
                     }
@@ -711,48 +873,38 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
 
             case 10:
                 // Hive check: our tags seen -> hive still up, shoot here. Not seen in time -> hive down:
-                // skip the shot here (step 11), pass through step 13, then shoot from the Start 3
-                // shoot point (steps 19-22). Shooter stays on for that shot.
+                // skip the shot here (step 11), pass through step 12, then shoot from the Start 3
+                // shoot point (steps 13-16). Shooter stays on for that shot.
                 if (hiveRiseDetected()) {
                     advanceStep();
                 } else if (elapsedInStep >= HIVE_RISE_WAIT_MS) {
                     hiveDown = true;
-                    jumpToStep(13);
+                    jumpToStep(12);
                 }
                 break;
 
             case 11:
                 // Second shot (hive up), then the Start 2 park
                 if (runShot(nowMs, elapsedInStep, SHOOT_MAX_RPM_WAIT_MS)) {
-                    jumpToStep(13);
+                    jumpToStep(12);
                 }
                 break;
 
-            // ---- Both paths: pass through the back-away point. Hive up: Start 2 park ----
-            case 13:
+            // ---- Both paths: pass through the back-away point. Hive up: straight to the Start 2 park ----
+            case 12:
                 // Pass through the back-away point (no full stop). Bar stays STOWED.
-                // Hive up -> Start 2 park (step 14). Hive down -> Start 2 park point, then Start 3 shot (step 19).
+                // Hive up -> Start 2 park (step 18). Hive down -> Start 2 park point, then Start 3 shot (step 13).
                 if (moveToWaypoint(start2ParkPassHeadingDegrees, start2ParkPassXInches, start2ParkPassYInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    if (hiveDown) jumpToStep(19); else advanceStep();
+                    if (hiveDown) advanceStep(); else jumpToStep(18);
                 }
                 if (elapsedInStep >= 7000.0) {
                     stopAllDriveMotors(false);
-                    if (hiveDown) jumpToStep(19); else advanceStep();
+                    if (hiveDown) advanceStep(); else jumpToStep(18);
                 }
                 break;
 
-            case 14:
-                if (moveToWaypoint(start2ParkHeadingDegrees, start2ParkXInches, start2ParkYInches, 8000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 10000.0) {
-                    stopAllDriveMotors(false);
-                    advanceStep();
-                }
-                break;
-
-            // ---- Hive down: shoot from the Start 3 shoot point, then the Start 2 park ----
-            case 19:
+            // ---- Hive down: shoot from the Start 3 shoot point ----
+            case 13:
                 // Pass through the Start 2 park point (no full stop), turning to face the back wall.
                 // Going this way keeps the drive up the field clear of the hive frame.
                 if (moveToWaypoint(start3ApproachHeadingDegrees, start2ParkXInches, start2ParkYInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
@@ -763,7 +915,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 20:
+            case 14:
                 // Start 3 approach point, already facing the back wall (no full stop)
                 if (moveToWaypoint(start3ApproachHeadingDegrees, start3ApproachXInches, start3ApproachYInches, 6000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
@@ -773,7 +925,7 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 21:
+            case 15:
                 // Start 3 shoot point (same as Match3Start3FlowerAutoV3 2nd shot)
                 if (moveToWaypoint(start3ShootHeadingDegrees, start3ShootXInches, start3ShootYInches, 2000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
@@ -784,14 +936,14 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 22:
+            case 16:
                 // Shoot into the risen back opening (shooter has been on since step 9)
                 if (runShot(nowMs, elapsedInStep, SHOOT_MAX_RPM_WAIT_MS)) {
                     advanceStep();
                 }
                 break;
 
-            case 23:
+            case 17:
                 // Reverse the path in: back out through the Start 3 approach point (no full stop)
                 if (moveToWaypoint(start3ApproachHeadingDegrees, start3ApproachXInches, start3ApproachYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
@@ -801,7 +953,8 @@ public class Match3Start1Flower2AutoV3 extends LinearOpMode {
                 }
                 break;
 
-            case 24:
+            // ---- Park (both paths) ----
+            case 18:
                 // Start 2 park, turning to face the audience on the way
                 if (moveToWaypoint(start2ParkHeadingDegrees, start2ParkXInches, start2ParkYInches, 8000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();

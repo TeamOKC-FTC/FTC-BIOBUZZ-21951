@@ -4,7 +4,7 @@ import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.config.Config;
 import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
-import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
@@ -43,9 +43,18 @@ import java.util.Locale;
  * Pick MODE in INIT with gamepad1 dpad up/down and TUNE_GROUP with dpad left/right
  * (or FTC Dashboard Config tab), then press START.
  *
- *   MODE 0  POD OFFSET SPIN  - drives to the middle of the strip, sets the Pinpoint pod offsets
- *           to 0, spins SPIN_TURNS each way, and fits a circle to find where the pods are.
- *           Then spins again with the new offsets to check them (good: drift < 0.5 in).
+ *   MODE 0  POD OFFSET FLIP - pod offsets measured from the robot's GEOMETRIC CENTER by hand
+ *           flips in a corner jig (two straight rails at 90 deg on the floor). Nothing drives;
+ *           the drive motors FLOAT so the robot slides easily.
+ *             1. Seat the robot in the jig at 0 deg, press A (Pinpoint zeroed, offsets 0).
+ *             2. FLIP_COUNT times: turn it 180 deg (alternating CW / CCW), seat it in the jig,
+ *                press A. Slide it ON THE FLOOR - never lift it, the pods must keep tracking.
+ *                A seat is accepted only if the heading reads within FLIP_HEADING_TOL_DEG of 0/180.
+ *             3. A rectangle flipped 180 deg in a corner keeps its center on the same spot, so the
+ *                reported pod point moves by exactly twice the pod offset: offset = change / 2.
+ *                One estimate per flip; the average is the new offsets.
+ *             4. VERIFY: with the new offsets, one more flip must read within FLIP_VERIFY_OK_IN of
+ *                (0, 0). Only then are the offsets saved.
  *           Run this FIRST.
  *   MODE 1  AUTO TUNE - for each axis in TUNE_GROUP (1 translation, 2 strafe, 3 yaw, 0 = all
  *           three then a combined check):
@@ -73,7 +82,7 @@ import java.util.Locale;
  * Drift control: before every measuring run the robot re-centers itself (closed loop). Before each
  * long rest it drives to START; the gamepad rumbles and the screen shows ">>> X IS AVAILABLE NOW <<<":
  * push the robot onto the start marks if needed and press X to reset the Pinpoint to (0,0,0).
- * Between pod-spin directions you may push the robot back to the middle. After any rest where
+ * After any rest where
  * hands may be on the robot, it waits for A, then counts down "HANDS OFF" 3 s before moving.
  *
  * Logs: /sdcard/FIRST/DriveTuner_<date>_<time>.csv  (every loop) and ..._best.txt (results),
@@ -86,11 +95,11 @@ import java.util.Locale;
  * -----------------------------------------------------------------------------
  */
 @Config
-@Autonomous(name = "DriveTunerV3", group = "Tuning")
+@TeleOp(name = "DriveTunerV3", group = "Tuning") // TeleOp: no 30 s auto timer (Mode 0 and Mode 1 run longer)
 public class DriveWaypointTunerV3 extends LinearOpMode {
 
     // ---------------- Mode ----------------
-    public static int MODE = 0;          // 0 pod offset spin, 1 auto tune, 2 benchmark
+    public static int MODE = 0;          // 0 pod offset flip, 1 auto tune, 2 benchmark
     public static int TUNE_GROUP = 1;    // 0 all, 1 translation, 2 strafe, 3 yaw
     public static boolean SKIP_MEASURE = false; // true = refine from the current values, never measure
     // Progress is saved to /sdcard/FIRST/DriveTuner_progress.txt after every step (values, pod
@@ -110,11 +119,12 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double X_POD_OFFSET_IN = -3.600;              // + is left of robot center
     public static double Y_POD_OFFSET_IN = -(17.0 / 2.0 - 2.0); // + is forward of robot center
 
-    // ---------------- Pod offset spin ----------------
-    public static double SPIN_POWER = 0.35;
-    public static double SPIN_TURNS = 5.0;
-    public static double SPIN_SKIP_TURNS = 0.5;
-    public static double VERIFY_TURNS = 2.0;
+    // ---------------- Pod offset flip (MODE 0) ----------------
+    public static int FLIP_COUNT = 3;                 // 180 deg flips (0->180, 180->0, 0->180, ...); one estimate per flip
+    public static double FLIP_HEADING_TOL_DEG = 2.0;  // a seat is accepted only if the heading reads within this of 0 / 180
+    public static double FLIP_SETTLE_MS = 250;        // wait after A before reading the Pinpoint
+    public static double FLIP_SPREAD_OK_IN = 0.10;    // the per-flip estimates should agree within this
+    public static double FLIP_VERIFY_OK_IN = 0.15;    // verify flip must read within this of (0, 0) or nothing is saved
 
     // ---------------- Drive settings: start values (copied from the V3 autos) ----------------
     public static double AXIAL_KP = 0.027;
@@ -220,7 +230,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     private final StringBuilder report = new StringBuilder();
     private String lastChangeText = "";
 
-    private static final String[] MODE_NAMES = {"POD OFFSET SPIN", "AUTO TUNE", "BENCHMARK"};
+    private static final String[] MODE_NAMES = {"POD OFFSET FLIP", "AUTO TUNE", "BENCHMARK"};
     private static final String[] GROUP_NAMES = {"all", "translation", "strafe", "yaw"};
 
     /** What one move did. "Primary" = the axis the move is mostly about (in or deg). */
@@ -311,9 +321,13 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             TUNE_GROUP = Math.max(0, Math.min(3, TUNE_GROUP));
             tm.addData("MODE (dpad up/down)", MODE + " " + MODE_NAMES[MODE]);
             tm.addData("TUNE_GROUP (dpad left/right)", TUNE_GROUP + " " + GROUP_NAMES[TUNE_GROUP]);
-            tm.addLine(String.format(Locale.US,
-                    "Robot at one END of the %.0f x %.0f in strip, centered, facing down it, back %.1f in from the end line.",
-                    LANE_WIDTH_IN, LANE_LENGTH_IN, ROBOT_END_MARGIN_IN));
+            if (MODE == 0) {
+                tm.addLine("MODE 0: robot in the corner jig at 0 deg. Nothing drives - you flip it by hand.");
+            } else {
+                tm.addLine(String.format(Locale.US,
+                        "Robot at one END of the %.0f x %.0f in strip, centered, facing down it, back %.1f in from the end line.",
+                        LANE_WIDTH_IN, LANE_LENGTH_IN, ROBOT_END_MARGIN_IN));
+            }
             tm.addLine("B = abort while running, A = skip a rest.");
             tm.addData("Saved progress (Y toggles)", USE_SAVED_PROGRESS ? progressStatus() : "OFF - using dashboard/code values, fresh start");
             tm.addData("Battery", "%.2f V", battery.getVoltage());
@@ -329,7 +343,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         initPinpoint(X_POD_OFFSET_IN, Y_POD_OFFSET_IN, 0, 0, 0);
 
         if (MODE == 0) {
-            runPodOffsetSpin();
+            runPodOffsetFlip();
         } else if (MODE == 1) {
             runAutoTune();
         } else {
@@ -349,119 +363,166 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     }
 
     // =====================================================================================
-    // MODE 0: Pinpoint pod offsets from spinning in place
+    // MODE 0: Pinpoint pod offsets from the geometric center, by hand 180 deg flips in a jig
     // =====================================================================================
-    private void runPodOffsetSpin() {
-        phase = "to spin spot";
-        if (!gotoPose(centerX(), 0, 0)) return;
-        rest("before spin", MIN_REST_MS);
-        if (aborted) return;
+    private void runPodOffsetFlip() {
+        setDriveZeroPower(DcMotor.ZeroPowerBehavior.FLOAT); // slides easily by hand
+        stopDrive();
+        fenceOn = false; // nothing drives in MODE 0
+        report.append("POD OFFSETS from manual 180 deg flips in a corner jig (geometric center)\n");
 
-        fenceOn = false; // with zero offsets the reported position is the pod point, not the center
-        initPinpoint(0.0, 0.0, centerX(), 0, 0);
-        double sumF = 0, sumL = 0;
-        int dirs = 0;
-        for (int dir : new int[]{+1, -1}) {
-            double[] d = spinAndFit(dir, SPIN_TURNS, true);
-            if (d == null) break;
-            sumF += d[0]; sumL += d[1]; dirs++;
-            report.append(String.format(Locale.US, "%s: pods at forward %.2f in, left %.2f in (circle r %.2f, fit rms %.2f)\n",
-                    dir > 0 ? "CCW" : "CW", d[0], d[1], d[2], d[3]));
-            // The fit only uses the circle's shape, so moving the robot back by hand is fine here
-            rest("between spin directions", Math.max(MIN_REST_MS, REST_RATIO * SPIN_TURNS * 1500), REST_ADJUST);
-            if (aborted) break;
+        // Seat at 0 deg, then zero the Pinpoint with offsets 0 (it now reports the pod point, not the center)
+        phase = "seat at 0 deg";
+        if (waitForSeat("Seat the robot in the corner jig at 0 deg.", 0, false) == null) { endPodOffsetFlip(); return; }
+        initPinpoint(0.0, 0.0, 0, 0, 0);
+        pinpoint.update();
+        Pose2D prev = pinpoint.getPosition();
+
+        List<double[]> estimates = new ArrayList<>();
+        List<Pose2D> seats0 = new ArrayList<>(), seats180 = new ArrayList<>();
+        seats0.add(prev);
+        double target = 0;
+        for (int i = 1; i <= FLIP_COUNT; i++) {
+            target = (target == 0) ? 180 : 0;
+            String dir = (i % 2 == 1) ? "CLOCKWISE" : "COUNTER-CLOCKWISE";
+            phase = "flip " + i + " of " + FLIP_COUNT;
+            Pose2D cur = waitForSeat(String.format(Locale.US,
+                    "Flip %d of %d: turn the robot 180 deg %s (to %.0f deg) and seat it in the jig.",
+                    i, FLIP_COUNT, dir, target), target, true);
+            if (cur == null) { endPodOffsetFlip(); return; }
+            (target == 0 ? seats0 : seats180).add(cur);
+            double[] o = offsetFromSeats(prev, cur);
+            estimates.add(o);
+            report.append(String.format(Locale.US, "Flip %d (%s to %.0f): pods at forward %.3f in, left %.3f in\n",
+                    i, dir, target, o[0], o[1]));
+            prev = cur;
         }
-        if (dirs == 0 || aborted) return;
-        double newX = sumL / dirs;   // X pod offset = sideways position of the forward pod (+ left)
-        double newY = sumF / dirs;   // Y pod offset = forward position of the sideways pod (+ forward)
+
+        // Average and spread of the per-flip estimates
+        double sumF = 0, sumL = 0, minF = 1e9, maxF = -1e9, minL = 1e9, maxL = -1e9;
+        for (double[] o : estimates) {
+            sumF += o[0]; sumL += o[1];
+            minF = Math.min(minF, o[0]); maxF = Math.max(maxF, o[0]);
+            minL = Math.min(minL, o[1]); maxL = Math.max(maxL, o[1]);
+        }
+        double newY = sumF / estimates.size();   // Y pod offset = forward position of the sideways pod (+ forward)
+        double newX = sumL / estimates.size();   // X pod offset = sideways position of the forward pod (+ left)
+        double spread = Math.max(maxF - minF, maxL - minL);
+        report.append(String.format(Locale.US, "Estimates agree within %.3f in (good < %.2f)%s\n",
+                spread, FLIP_SPREAD_OK_IN, spread <= FLIP_SPREAD_OK_IN ? "" : "  <-- seating not repeatable"));
+        report.append(String.format(Locale.US, "Seat repeat: 0 deg seats within %.3f in, 180 deg seats within %.3f in\n",
+                maxSpread(seats0), maxSpread(seats180)));
         report.append(String.format(Locale.US, "NEW  xPodOffsetInches = %.3f;  yPodOffsetInches = %.3f;\n", newX, newY));
         report.append(String.format(Locale.US, "OLD  xPodOffsetInches = %.3f;  yPodOffsetInches = %.3f;\n", X_POD_OFFSET_IN, Y_POD_OFFSET_IN));
 
-        initPinpoint(newX, newY, centerX(), 0, 0);
-        double[] v = spinAndFit(+1, VERIFY_TURNS, false);
-        fenceOn = true;
-        if (v != null) {
-            report.append(String.format(Locale.US, "VERIFY with new offsets: max drift %.2f in (good < 0.5)\n", v[4]));
+        // VERIFY: with the new offsets the Pinpoint reports the geometric center, which stays on the
+        // same spot through a flip, so it must still read (0, 0)
+        phase = "verify";
+        initPinpoint(newX, newY, 0, 0, target);
+        double verifyTarget = (target == 0) ? 180 : 0;
+        Pose2D v = waitForSeat(String.format(Locale.US,
+                "VERIFY: turn the robot 180 deg (to %.0f deg) and seat it in the jig. The center should read (0, 0).",
+                verifyTarget), verifyTarget, true);
+        if (v == null) { endPodOffsetFlip(); return; }
+        double vx = v.getX(DistanceUnit.INCH), vy = v.getY(DistanceUnit.INCH);
+        double verifyErr = Math.hypot(vx, vy);
+        report.append(String.format(Locale.US, "VERIFY with new offsets: center read x %.3f, y %.3f in -> %.3f in from (0,0) (good < %.2f)\n",
+                vx, vy, verifyErr, FLIP_VERIFY_OK_IN));
+
+        if (verifyErr <= FLIP_VERIFY_OK_IN) {
             X_POD_OFFSET_IN = newX;
             Y_POD_OFFSET_IN = newY;
-            report.append("Dashboard X/Y_POD_OFFSET_IN updated and saved. Copy NEW values into every auto.\n");
             podsDone = true;
             saveProgress("pod offsets");
+            report.append("PASS - Dashboard X/Y_POD_OFFSET_IN updated and saved. Copy NEW values into every auto and TeleOp.\n");
+        } else {
+            report.append("FAIL - offsets NOT saved. Check the jig and the seating (pods on the floor, robot pressed\n");
+            report.append("into both rails) and run MODE 0 again.\n");
+        }
+        endPodOffsetFlip();
+    }
+
+    private void endPodOffsetFlip() {
+        stopDrive();
+        setDriveZeroPower(DcMotor.ZeroPowerBehavior.BRAKE);
+        fenceOn = true;
+    }
+
+    private void setDriveZeroPower(DcMotor.ZeroPowerBehavior behavior) {
+        for (DcMotor m : new DcMotor[]{frontLeftDrive, backLeftDrive, frontRightDrive, backRightDrive}) {
+            m.setZeroPowerBehavior(behavior);
         }
     }
 
-    /** Spins dir (+1 CCW) for turns. Returns {forward, left, radius, rms, maxDrift} or null if aborted. */
-    private double[] spinAndFit(int dir, double turns, boolean fit) {
-        phase = (fit ? "spin " : "verify ") + (dir > 0 ? "CCW" : "CW");
-        int max = 20000;
-        double[] xs = new double[max], ys = new double[max], hs = new double[max];
-        int n = 0;
-        pinpoint.update();
-        Pose2D p0 = pinpoint.getPosition();
-        double x0 = p0.getX(DistanceUnit.INCH), y0 = p0.getY(DistanceUnit.INCH);
-        double lastH = p0.getHeading(AngleUnit.RADIANS), turned = 0, maxDrift = 0;
-        double t0 = runtime.milliseconds();
+    /**
+     * Shows the instruction and the live Pinpoint reading until A is pressed. After FLIP_SETTLE_MS
+     * it reads the Pinpoint again; with checkHeading, the seat is accepted only if the heading is
+     * within FLIP_HEADING_TOL_DEG of targetDeg (otherwise it asks for a reseat).
+     * Returns the pose at the accepted seat, or null if aborted (B) or stopped.
+     */
+    private Pose2D waitForSeat(String instruction, double targetDeg, boolean checkHeading) {
+        String problem = "";
+        gamepad1.rumble(300);
+        while (opModeIsActive() && gamepad1.a) sleep(20); // A from the last step must be released first
+        boolean lastA = false;
         while (opModeIsActive() && !checkAbort()) {
             pinpoint.update();
             Pose2D pose = pinpoint.getPosition();
-            double h = pose.getHeading(AngleUnit.RADIANS);
-            turned += AngleUnit.normalizeRadians(h - lastH);
-            lastH = h;
-            double x = pose.getX(DistanceUnit.INCH), y = pose.getY(DistanceUnit.INCH);
-            maxDrift = Math.max(maxDrift, Math.hypot(x - x0, y - y0));
-            if (Math.abs(turned) >= turns * 2 * Math.PI) break;
-            setDrive(0, 0, dir * SPIN_POWER);
-            if (Math.abs(turned) > SPIN_SKIP_TURNS * 2 * Math.PI && n < max) {
-                xs[n] = x; ys[n] = y; hs[n] = h; n++;
+            boolean a = gamepad1.a;
+            if (a && !lastA) {
+                sleep((long) FLIP_SETTLE_MS);
+                pinpoint.update();
+                pose = pinpoint.getPosition();
+                double headingErr = AngleUnit.normalizeDegrees(pose.getHeading(AngleUnit.DEGREES) - targetDeg);
+                if (!checkHeading || Math.abs(headingErr) <= FLIP_HEADING_TOL_DEG) {
+                    writeLogLine(String.format(Locale.US, "# seat %s: x %.3f y %.3f heading %.2f",
+                            phase, pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES)));
+                    return pose;
+                }
+                problem = String.format(Locale.US,
+                        "NOT ACCEPTED: heading reads %.1f deg (%.1f off %.0f). Reseat it square in the jig, press A again.",
+                        pose.getHeading(AngleUnit.DEGREES), headingErr, targetDeg);
+                gamepad1.rumble(800);
             }
-            logLoop(0, 0, 0, x, y, h, 0, 0, dir * SPIN_POWER);
-            tm.addData("Spin", "%s  %.2f of %.1f turns", phase, Math.abs(turned) / (2 * Math.PI), turns);
-            tm.addData("Drift from start", "%.2f in", maxDrift);
+            lastA = a;
+            tm.addLine(">>> " + phase.toUpperCase(Locale.US) + " <<<");
+            tm.addLine(instruction);
+            tm.addLine("Slide / turn it ON THE FLOOR - never lift it (the pods must keep tracking).");
+            tm.addLine("Hold it pressed into BOTH jig rails, then press A.   B = abort");
+            if (!problem.isEmpty()) tm.addLine(problem);
+            tm.addData("Pinpoint reads", "x %.2f  y %.2f in   heading %.1f deg",
+                    pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
             tm.update();
+            sleep(50);
         }
-        stopDrive();
-        countDriving(runtime.milliseconds() - t0);
-        if (aborted || !opModeIsActive()) return null;
-        if (!fit || n < 20) return new double[]{0, 0, 0, 0, maxDrift};
-
-        // Kasa circle fit: x^2 + y^2 + D x + E y + F = 0
-        double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
-        for (int i = 0; i < n; i++) {
-            double x = xs[i], y = ys[i], z = x * x + y * y;
-            sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
-            sz += z; sxz += x * z; syz += y * z;
-        }
-        double[] sol = solve3(new double[][]{{sxx, sxy, sx}, {sxy, syy, sy}, {sx, sy, n}}, new double[]{-sxz, -syz, -sz});
-        if (sol == null) return new double[]{0, 0, 0, 0, maxDrift};
-        double cx = -sol[0] / 2, cy = -sol[1] / 2;
-        double r = Math.sqrt(Math.max(0, cx * cx + cy * cy - sol[2]));
-        double sf = 0, sl = 0, sres = 0;
-        for (int i = 0; i < n; i++) {
-            double dx = xs[i] - cx, dy = ys[i] - cy, c = Math.cos(hs[i]), s = Math.sin(hs[i]);
-            sf += dx * c + dy * s;
-            sl += -dx * s + dy * c;
-            double e = Math.hypot(dx, dy) - r;
-            sres += e * e;
-        }
-        return new double[]{sf / n, sl / n, r, Math.sqrt(sres / n), maxDrift};
+        return null;
     }
 
-    private static double[] solve3(double[][] a, double[] b) {
-        double det = det3(a);
-        if (Math.abs(det) < 1e-9) return null;
-        double[] x = new double[3];
-        for (int c = 0; c < 3; c++) {
-            double[][] m = new double[3][3];
-            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) m[i][j] = (j == c) ? b[i] : a[i][j];
-            x[c] = det3(m) / det;
-        }
-        return x;
+    /**
+     * Pod point offset in the robot frame {forward, left} from two seats with the robot center on the
+     * same spot. Reported point = center + R(heading) * offset, so (a - b) = (R(ha) - R(hb)) * offset.
+     * Solved with the measured headings (exactly 180 apart gives offset = R(ha)^-1 * (a - b) / 2).
+     */
+    private static double[] offsetFromSeats(Pose2D a, Pose2D b) {
+        double ha = a.getHeading(AngleUnit.RADIANS), hb = b.getHeading(AngleUnit.RADIANS);
+        double c = Math.cos(ha) - Math.cos(hb), sn = Math.sin(ha) - Math.sin(hb);
+        double dx = a.getX(DistanceUnit.INCH) - b.getX(DistanceUnit.INCH);
+        double dy = a.getY(DistanceUnit.INCH) - b.getY(DistanceUnit.INCH);
+        double den = c * c + sn * sn;   // 4 for an exact 180 deg flip
+        return new double[]{(c * dx + sn * dy) / den, (-sn * dx + c * dy) / den};
     }
 
-    private static double det3(double[][] m) {
-        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    /** Largest distance between any two of the seats (how repeatable the seating is). */
+    private static double maxSpread(List<Pose2D> seats) {
+        double max = 0;
+        for (int i = 0; i < seats.size(); i++) {
+            for (int j = i + 1; j < seats.size(); j++) {
+                max = Math.max(max, Math.hypot(
+                        seats.get(i).getX(DistanceUnit.INCH) - seats.get(j).getX(DistanceUnit.INCH),
+                        seats.get(i).getY(DistanceUnit.INCH) - seats.get(j).getY(DistanceUnit.INCH)));
+            }
+        }
+        return max;
     }
 
     // =====================================================================================
@@ -1236,7 +1297,6 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     // Rest kinds
     private static final int REST_PLAIN = 0;   // countdown only
     private static final int REST_HOME = 1;    // robot at START: operator may push it onto the marks and press X to reset
-    private static final int REST_ADJUST = 2;  // operator may push the robot back into place (no reset)
 
     /** Motors off for ms, with a countdown. gamepad1 A skips it, B aborts. */
     private void rest(String why, double ms) {
@@ -1247,7 +1307,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
      * Motors off for ms, with a countdown. gamepad1 A skips it, B aborts.
      * REST_HOME: the robot is at the start pose. The operator can push it onto the start marks and
      *   press X, which sets the Pinpoint position back to (0, 0, 0) and logs the drift.
-     * REST_HOME / REST_ADJUST: hands may be on the robot, so it never drives off on its own: after
+     * REST_HOME: hands may be on the robot, so it never drives off on its own: after
      *   the countdown it waits for A, then gives a HANDS OFF countdown (and a rumble) before moving.
      */
     private void rest(String why, double ms, int kind) {
@@ -1291,9 +1351,6 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
                     tm.addLine(resetText);
                 }
                 tm.addData("Pinpoint reads", "x %.2f  y %.2f  heading %.2f", x, y, h);
-            } else if (kind == REST_ADJUST) {
-                tm.addLine(">>> YOU MAY MOVE THE ROBOT NOW <<<");
-                tm.addLine("If it walked while spinning, push it back to the middle of the strip, square to it.");
             }
             if (left > 0) {
                 tm.addData("RESTING", "%s  %.0f s left  (A = %s, B = abort)", why, left / 1000,

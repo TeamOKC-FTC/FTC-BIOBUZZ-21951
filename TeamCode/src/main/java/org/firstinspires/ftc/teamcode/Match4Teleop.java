@@ -204,10 +204,10 @@ public class Match4Teleop extends LinearOpMode {
         flowerBar.setPosition(flowerBarStowedPosition);    // stowed is always the starting position
         flowerBarState = FLOWER_BAR_STOWED;
 
-        pollenShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.6);
+        pollenShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.8);
         pollenShooter.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         pollenShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        nectarShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.6);
+        nectarShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.8);
         nectarShooter.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         nectarShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
 
