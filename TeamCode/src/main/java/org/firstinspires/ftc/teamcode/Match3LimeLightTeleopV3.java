@@ -268,9 +268,9 @@ public class Match3LimeLightTeleopV3 extends LinearOpMode {
 
             // Intake control
             if (gamepad1.right_trigger > .2) {
-                intake.setPower(gamepad1.right_trigger);
+                intake.setPower(Math.min(gamepad1.right_trigger,.5));
             } else {
-                intake.setPower(-gamepad1.left_trigger);
+                intake.setPower(Math.max(-gamepad1.left_trigger,-.5));
             }
 
             //If intake then on gate off.

@@ -66,12 +66,19 @@ import java.util.Locale;
  *           (clean -> jump up to it, overshoot -> jump down to it).
  *        c) REFINE: run the test course, look at every move, and change only what the data
  *           points to:
- *             overshoot / hunting back and forth  -> lower KP (or undo the last push)
+ *             overshoot / hunting back and forth  -> raise KD (up to KD_TRIES_PER_PUSH times),
+ *                                                     then undo the last push or lower KP
  *             stalled short of the target          -> raise MIN power
  *             slow creep at the MIN power floor    -> raise MIN power
- *             clean                                -> push KP up, then MAX power
+ *             slow creep held back by D braking    -> lower KD (and stop raising it)
+ *             clean                                -> push MAX power (if long moves sit at MAX), else KP up
  *           Stops when a clean run has nothing left to push, or after MAX_ITERATIONS.
  *           Every change and its reason is shown and logged.
+ *           Control law per axis: power = KP x error - KD x speed (speed toward the target brakes),
+ *           MIN floor only while pushing toward the target, capped at MAX.
+ *        d) D CHECK (D_COMPARE): the long move once with the tuned values, then with KD = 0
+ *           (KP lowered until it stops cleanly). The time difference is the D term's gain on a
+ *           full speed move.
  *   MODE 2  BENCHMARK - every test course once with the current settings; time, overshoot,
  *           sideways slide and heading wobble per move.
  *
@@ -116,8 +123,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double FENCE_GRACE_IN = 2.0;       // abort if the robot is this far outside the strip
 
     // ---------------- Pinpoint pod offsets (same as the autos) ----------------
-    public static double X_POD_OFFSET_IN = -3.600;              // + is left of robot center
-    public static double Y_POD_OFFSET_IN = -(17.0 / 2.0 - 2.0); // + is forward of robot center
+    public static double X_POD_OFFSET_IN = -3.123;   // + is left of robot center (mode 0 flip, 12-17)
+    public static double Y_POD_OFFSET_IN = -6.429;   // + is forward of robot center (mode 0 flip, 12-17)
 
     // ---------------- Pod offset flip (MODE 0) ----------------
     public static int FLIP_COUNT = 3;                 // 180 deg flips (0->180, 180->0, 0->180, ...); one estimate per flip
@@ -129,13 +136,16 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     // ---------------- Drive settings: start values (copied from the V3 autos) ----------------
     public static double AXIAL_KP = 0.027;
     public static double AXIAL_MIN_POWER = 0.15;
-    public static double AXIAL_MAX_POWER = 0.6;
+    public static double AXIAL_MAX_POWER = 1.0;
     public static double STRAFE_KP = 0.035;
     public static double STRAFE_MIN_POWER = 0.22;
-    public static double STRAFE_MAX_POWER = 0.6;
+    public static double STRAFE_MAX_POWER = 1.0;
     public static double HEADING_KP = 1.43;
     public static double MIN_TURN_POWER = 0.17;
-    public static double MAX_TURN_POWER = 0.6;
+    public static double MAX_TURN_POWER = 0.7;
+    public static double AXIAL_KD = 0.0;    // power per in/s of speed toward the target
+    public static double STRAFE_KD = 0.0;   // power per in/s
+    public static double HEADING_KD = 0.0;  // power per rad/s
     public static double ZERO_POWER_BAND_FRACTION = 0.5;   // not tuned
     public static double MAX_POWER_LIMIT = 1.0;            // the tuner never sets a MAX above this
 
@@ -158,7 +168,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double MIN_POWER_MARGIN = 0.02;      // MIN power = start-moving power + this
 
     // ---------------- Refining ----------------
-    public static int MAX_ITERATIONS = 10;
+    public static int MAX_ITERATIONS = 14;
     public static double KP_PUSH = 1.12;          // clean run: KP x this
     public static double KP_CUT = 0.85;           // overshoot: KP x this (x KP_CUT^2 if overshoot > 2x limit)
     public static double MIN_POWER_STEP = 0.02;
@@ -167,6 +177,14 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double CREEP_ZONE_DEG = 6.0;
     public static double CREEP_LIMIT_MS = 500;
     public static double CAP_FRACTION_TO_PUSH_MAX = 0.25; // long moves spend this much time at MAX -> try more MAX
+    // D term
+    public static double KD_FIRST_KP_MULT = 2.0;  // first KD = the KD that would allow this x KP at the same damping (needs a measurement)
+    public static double KD_PUSH = 1.35;          // overshoot: KD x this
+    public static double KD_CUT = 0.8;            // creep held back by D: KD x this
+    public static int KD_TRIES_PER_PUSH = 2;      // KD raises to fix one overshoot before undoing / cutting KP
+    public static double D_CREEP_FRACTION = 0.3;  // creep time with D braking (power 0 or backward) above this -> too much D
+    public static boolean D_COMPARE = true;       // after refining: long move with D vs P only
+    public static int D_COMPARE_TRIES = 3;        // P-only tries (KP x KP_CUT each) to find a clean stop
 
     // ---------------- Test courses ----------------
     public static double SHORT_IN = 14.0;
@@ -192,17 +210,22 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     // ---------------- Parameter table ----------------
     private static final int P_AXIAL_KP = 0, P_AXIAL_MIN = 1, P_AXIAL_MAX = 2,
             P_STRAFE_KP = 3, P_STRAFE_MIN = 4, P_STRAFE_MAX = 5,
-            P_HEADING_KP = 6, P_TURN_MIN = 7, P_TURN_MAX = 8, P_ZERO_BAND = 9, N_PARAMS = 10;
+            P_HEADING_KP = 6, P_TURN_MIN = 7, P_TURN_MAX = 8, P_ZERO_BAND = 9,
+            P_AXIAL_KD = 10, P_STRAFE_KD = 11, P_HEADING_KD = 12, N_PARAMS = 13;
     private static final String[] PARAM_NAMES = {
             "AXIAL_KP", "AXIAL_MIN_POWER", "AXIAL_MAX_POWER",
             "STRAFE_KP", "STRAFE_MIN_POWER", "STRAFE_MAX_POWER",
-            "HEADING_KP", "MIN_TURN_POWER", "MAX_TURN_POWER", "ZERO_POWER_BAND_FRACTION"};
-    private static final double[] PARAM_MIN = {0.010, 0.04, 0.30, 0.010, 0.04, 0.30, 0.30, 0.04, 0.30, 0.10};
-    private static final double[] PARAM_MAX = {0.200, 0.40, 1.00, 0.250, 0.45, 1.00, 8.00, 0.35, 1.00, 0.90};
+            "HEADING_KP", "MIN_TURN_POWER", "MAX_TURN_POWER", "ZERO_POWER_BAND_FRACTION",
+            "AXIAL_KD", "STRAFE_KD", "HEADING_KD"};
+    private static final double[] PARAM_MIN = {0.010, 0.04, 0.30, 0.010, 0.04, 0.30, 0.30, 0.04, 0.30, 0.10, 0, 0, 0};
+    private static final double[] PARAM_MAX = {0.200, 0.40, 1.00, 0.250, 0.45, 1.00, 8.00, 0.35, 1.00, 0.90, 0.05, 0.05, 0.60};
+    // First KD when no speed measurement is available
+    private static final double[] KD_FIRST_DEFAULT = {0.004, 0.005, 0.05};
 
-    // Axis = 0 forward, 1 strafe, 2 yaw. Index of KP / MIN / MAX for each axis.
+    // Axis = 0 forward, 1 strafe, 2 yaw. Index of KP / KD / MIN / MAX for each axis.
     private static final String[] AXIS_NAMES = {"translation", "strafe", "yaw"};
     private static final int[] AXIS_KP = {P_AXIAL_KP, P_STRAFE_KP, P_HEADING_KP};
+    private static final int[] AXIS_KD = {P_AXIAL_KD, P_STRAFE_KD, P_HEADING_KD};
     private static final int[] AXIS_MIN = {P_AXIAL_MIN, P_STRAFE_MIN, P_TURN_MIN};
     private static final int[] AXIS_MAX = {P_AXIAL_MAX, P_STRAFE_MAX, P_TURN_MAX};
 
@@ -227,6 +250,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     private boolean brakeMeasured = false;
     private final double[] calcKp = {Double.NaN, Double.NaN, Double.NaN};
     private final double[] measuredKs = {Double.NaN, Double.NaN, Double.NaN};
+    private final double[] measuredKv = {Double.NaN, Double.NaN, Double.NaN}; // in/s (or rad/s) per power
     private final StringBuilder report = new StringBuilder();
     private String lastChangeText = "";
 
@@ -238,6 +262,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         int axis;                 // 0 forward, 1 strafe, 2 yaw
         double timeMs, overshoot, crossTrackIn, turnOvershootDeg, headingWobbleDeg, voltage;
         double creepMs, floorFractionInCreep, stallMs, capFraction;
+        double dHeldFractionInCreep;  // creep time where D braking held power at 0 or backward
         int crossings;            // primary error changed sign (hunting)
         boolean timedOut;
     }
@@ -548,6 +573,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             if (!aborted && opModeIsActive()) {
                 refinedDone[axis] = true;
                 saveProgress("refined " + AXIS_NAMES[axis]);
+                compareD(axis);
             }
         }
         if (TUNE_GROUP == 0 && !aborted && opModeIsActive()) {
@@ -654,12 +680,15 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         calcKp[axis] = clamp(ik, kp);
         p[imn] = clamp(imn, kS + MIN_POWER_MARGIN);   // MIN comes straight from the measurement
         measuredKs[axis] = kS;
+        measuredKv[axis] = kVunit;
         report.append(String.format(Locale.US,
                 "Measured: %.1f %s per power, speed-up %.0f ms, braking time constant %.0f ms\n",
                 kV, axis == 2 ? "deg/s" : "in/s", tauA * 1000, tauB * 1000));
         report.append(String.format(Locale.US,
                 "Calculated: %s %.4f (now %.4f; used after the first run only if the data agrees), %s %.3f -> %.3f\n",
                 PARAM_NAMES[ik], calcKp[axis], p[ik], PARAM_NAMES[imn], oldMin, p[imn]));
+        report.append(String.format(Locale.US, "First %s if a run overshoots: %.4f (allows %.1fx KP at the same damping)\n",
+                PARAM_NAMES[AXIS_KD[axis]], kdFirst(axis), KD_FIRST_KP_MULT));
         publishToDashboard();
         saveProgress("measured " + AXIS_NAMES[axis]);
     }
@@ -824,13 +853,14 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
 
     // ---------- c) refine ----------
     private void refineAxis(int axis) {
-        int ik = AXIS_KP[axis], imn = AXIS_MIN[axis], imx = AXIS_MAX[axis];
+        int ik = AXIS_KP[axis], ikd = AXIS_KD[axis], imn = AXIS_MIN[axis], imx = AXIS_MAX[axis];
         double[] lastClean = null;
-        double lastCleanScore = Double.MAX_VALUE;
         double[] bestClean = null;
         double bestScore = Double.MAX_VALUE;
         String lastChange = "none";
-        boolean kpCeiling = false, maxCeiling = false;
+        String lastPush = null;    // "kp" / "max": the last push from a clean run (undone if D can't fix its overshoot)
+        int kdTries = 0;           // KD raises since the last clean run
+        boolean kpCeiling = false, maxCeiling = false, kdCeiling = false;
         double kSfloor = Double.isNaN(measuredKs[axis]) ? p[imn] - MIN_POWER_MARGIN : measuredKs[axis];
         boolean calcUsed = Double.isNaN(calcKp[axis]);
 
@@ -840,12 +870,14 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
 
             // Summarize the course
             double time = 0, worstOver = 0, creep = 0, floorFrac = 0, stall = 0, capFrac = 0, wobble = 0, side = 0;
+            double dHeldFrac = 0;
             int hunts = 0, timeouts = 0;
             for (MoveResult r : rs) {
                 time += r.timeMs;
                 worstOver = Math.max(worstOver, r.overshoot);
                 creep = Math.max(creep, r.creepMs);
                 floorFrac = Math.max(floorFrac, r.floorFractionInCreep);
+                dHeldFrac = Math.max(dHeldFrac, r.dHeldFractionInCreep);
                 stall = Math.max(stall, r.stallMs);
                 capFrac = Math.max(capFrac, r.capFraction);
                 hunts = Math.max(hunts, r.crossings);
@@ -860,8 +892,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             boolean clean = !overshot && !stalled;
 
             String summary = String.format(Locale.US,
-                    "#%d %s: %.0f ms, overshoot %.2f %s, hunting %d, creep %.0f ms (%.0f%% at MIN), stall %.0f ms, at MAX %.0f%%%s",
-                    it, valuesShort(axis), time, worstOver, unit, hunts, creep, floorFrac * 100, stall, capFrac * 100,
+                    "#%d %s: %.0f ms, overshoot %.2f %s, hunting %d, creep %.0f ms (%.0f%% at MIN, %.0f%% D braking), stall %.0f ms, at MAX %.0f%%%s",
+                    it, valuesShort(axis), time, worstOver, unit, hunts, creep, floorFrac * 100, dHeldFrac * 100, stall, capFrac * 100,
                     timeouts > 0 ? ", TIMEOUT" : "");
             if (wobble > MAX_HEADING_WOBBLE_DEG || side > MAX_CROSS_TRACK_IN) {
                 summary += String.format(Locale.US, " (note: heading wobble %.1f deg, side slide %.1f in - tune yaw)", wobble, side);
@@ -871,25 +903,35 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             if (clean) {
                 if (time < bestScore) { bestScore = time; bestClean = p.clone(); }
                 lastClean = p.clone();
-                lastCleanScore = time;
-                if (creep > CREEP_LIMIT_MS && floorFrac > 0.5 && p[imn] < kSfloor + 0.10 && p[imn] < PARAM_MAX[imn]) {
+                kdTries = 0;
+                if (creep > CREEP_LIMIT_MS && dHeldFrac > D_CREEP_FRACTION && p[ikd] > 0) {
+                    p[ikd] = clamp(ikd, p[ikd] * KD_CUT);
+                    kdCeiling = true;
+                    change = String.format(Locale.US, "slow creep held back by D braking -> %s %.4f, stop raising KD", PARAM_NAMES[ikd], p[ikd]);
+                    lastChange = "kdcut";
+                    lastPush = null;
+                } else if (creep > CREEP_LIMIT_MS && floorFrac > 0.5 && p[imn] < kSfloor + 0.10 && p[imn] < PARAM_MAX[imn]) {
                     p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
                     change = String.format(Locale.US, "slow creep at the MIN floor -> %s %.3f", PARAM_NAMES[imn], p[imn]);
                     lastChange = "min";
+                } else if (!maxCeiling && capFrac > CAP_FRACTION_TO_PUSH_MAX && p[imx] < MAX_POWER_LIMIT - 1e-6) {
+                    // Time at MAX is the biggest lever on long moves: try more MAX before more KP
+                    p[imx] = Math.min(MAX_POWER_LIMIT, clamp(imx, p[imx] + MAX_POWER_STEP));
+                    change = String.format(Locale.US, "clean, long moves at MAX -> push %s %.2f", PARAM_NAMES[imx], p[imx]);
+                    lastChange = "max";
+                    lastPush = "max";
                 } else if (!calcUsed && calcKp[axis] > p[ik] * KP_PUSH) {
                     calcUsed = true;
                     p[ik] = calcKp[axis];
                     change = String.format(Locale.US, "clean -> jump to the calculated %s %.4f", PARAM_NAMES[ik], p[ik]);
                     lastChange = "kp";
+                    lastPush = "kp";
                 } else if (!kpCeiling && p[ik] < PARAM_MAX[ik]) {
                     calcUsed = true;
                     p[ik] = clamp(ik, p[ik] * KP_PUSH);
                     change = String.format(Locale.US, "clean -> push %s %.4f", PARAM_NAMES[ik], p[ik]);
                     lastChange = "kp";
-                } else if (!maxCeiling && capFrac > CAP_FRACTION_TO_PUSH_MAX && p[imx] < MAX_POWER_LIMIT - 1e-6) {
-                    p[imx] = Math.min(MAX_POWER_LIMIT, clamp(imx, p[imx] + MAX_POWER_STEP));
-                    change = String.format(Locale.US, "clean, long moves at MAX -> push %s %.2f", PARAM_NAMES[imx], p[imx]);
-                    lastChange = "max";
+                    lastPush = "kp";
                 } else {
                     report.append(summary).append("\n  -> clean, nothing left to push: DONE\n");
                     writeLogLine("# " + summary + " -> DONE");
@@ -900,12 +942,22 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
                 change = String.format(Locale.US, "stalled short of the target -> %s %.3f", PARAM_NAMES[imn], p[imn]);
                 lastChange = "min";
             } else {
-                // Overshoot or hunting
-                if (lastClean != null && (lastChange.equals("kp") || lastChange.equals("max"))) {
-                    if (lastChange.equals("kp")) kpCeiling = true; else maxCeiling = true;
+                // Overshoot or hunting: first try more braking (D), then undo the last push, then cut KP
+                if (!kdCeiling && kdTries < KD_TRIES_PER_PUSH && p[ikd] < PARAM_MAX[ikd] - 1e-9) {
+                    double old = p[ikd];
+                    p[ikd] = old <= 0 ? clamp(ikd, kdFirst(axis)) : clamp(ikd, old * KD_PUSH);
+                    kdTries++;
+                    change = String.format(Locale.US, "overshoot/hunting -> more D: %s %.4f -> %.4f (try %d of %d)",
+                            PARAM_NAMES[ikd], old, p[ikd], kdTries, KD_TRIES_PER_PUSH);
+                    lastChange = "kd";
+                } else if (lastClean != null && lastPush != null) {
+                    if (lastPush.equals("kp")) kpCeiling = true; else maxCeiling = true;
                     System.arraycopy(lastClean, 0, p, 0, N_PARAMS);
-                    change = "the last push overshot -> back to the last clean values, stop pushing " + lastChange.toUpperCase(Locale.US);
+                    change = "D could not fix the last push's overshoot -> back to the last clean values, stop pushing "
+                            + lastPush.toUpperCase(Locale.US);
                     lastChange = "revert";
+                    lastPush = null;
+                    kdTries = 0;
                 } else {
                     double cut = worstOver > 2 * overLimit ? KP_CUT * KP_CUT : KP_CUT;
                     if (!calcUsed && calcKp[axis] < p[ik] * cut) {
@@ -921,6 +973,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
                     }
                     kpCeiling = true;
                     lastChange = "cut";
+                    kdTries = 0;   // the lower KP gets fresh D tries
                 }
             }
             lastChangeText = change;
@@ -936,6 +989,86 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         } else {
             report.append("No clean run found for ").append(AXIS_NAMES[axis]).append(" - check the log.\n");
         }
+    }
+
+    /**
+     * First KD for an axis. Linear model (speed = kV x power, braking lag tEff):
+     *   tEff e'' + (1 + kV KD) e' + kV KP e = 0, damping = (1 + kV KD) / (2 sqrt(kV KP tEff)).
+     * At the calculated KP the damping is TARGET_DAMPING with KD = 0, so KD = (sqrt(m) - 1) / kV
+     * keeps that damping at m x KP.
+     */
+    private double kdFirst(int axis) {
+        if (Double.isNaN(measuredKv[axis]) || measuredKv[axis] <= 0) return KD_FIRST_DEFAULT[axis];
+        return (Math.sqrt(KD_FIRST_KP_MULT) - 1) / measuredKv[axis];
+    }
+
+    // ---------- d) D check: long move with D vs P only ----------
+    private void compareD(int axis) {
+        if (!D_COMPARE || aborted || !opModeIsActive()) return;
+        int ik = AXIS_KP[axis], ikd = AXIS_KD[axis];
+        String unit = axis == 2 ? "deg" : "in";
+        double overLimit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : MAX_OVERSHOOT_IN;
+        if (p[ikd] <= 0) {
+            report.append("D check ").append(AXIS_NAMES[axis]).append(": KD is 0, nothing to compare.\n");
+            return;
+        }
+        double[][] c = courseFor(axis);
+        double[] from = c[2], to = c[3];   // the long move of the course
+        double length = axis == 2 ? Math.abs(AngleUnit.normalizeDegrees(to[2] - from[2])) : Math.hypot(to[0] - from[0], to[1] - from[1]);
+        double[] tuned = p.clone();
+        report.append(String.format(Locale.US, "=== D CHECK %s (long move, %.0f %s) ===\n", AXIS_NAMES[axis].toUpperCase(Locale.US), length, unit));
+
+        MoveResult withD = timedMove(from, to, AXIS_NAMES[axis] + " D check: with D");
+        if (withD == null) { System.arraycopy(tuned, 0, p, 0, N_PARAMS); return; }
+        String dLine = String.format(Locale.US, "  with D  (KP %.4f KD %.4f MAX %.2f): %.0f ms, overshoot %.2f %s, hunting %d",
+                p[ik], p[ikd], p[AXIS_MAX[axis]], withD.timeMs, withD.overshoot, unit, withD.crossings);
+        report.append(dLine).append("\n");
+        writeLogLine("#" + dLine);
+
+        // P only: KD = 0, KP no higher than the calculated (KD = 0) KP, lowered until it stops cleanly
+        p[ikd] = 0;
+        double kp = p[ik];
+        if (!Double.isNaN(calcKp[axis])) kp = Math.min(kp, calcKp[axis]);
+        MoveResult pOnly = null;
+        double pOnlyKp = kp;
+        for (int t = 0; t < D_COMPARE_TRIES && !aborted && opModeIsActive(); t++) {
+            p[ik] = kp;
+            MoveResult r = timedMove(from, to, String.format(Locale.US, "%s D check: P only KP %.4f", AXIS_NAMES[axis], kp));
+            if (r == null) break;
+            String line = String.format(Locale.US, "  P only  (KP %.4f KD 0      MAX %.2f): %.0f ms, overshoot %.2f %s, hunting %d",
+                    kp, p[AXIS_MAX[axis]], r.timeMs, r.overshoot, unit, r.crossings);
+            report.append(line).append("\n");
+            writeLogLine("#" + line);
+            pOnly = r;
+            pOnlyKp = kp;
+            if (r.overshoot <= overLimit && r.crossings < 2 && !r.timedOut) break;
+            kp = clamp(ik, kp * KP_CUT);
+        }
+        System.arraycopy(tuned, 0, p, 0, N_PARAMS);
+        if (pOnly == null) return;
+
+        boolean pClean = pOnly.overshoot <= overLimit && pOnly.crossings < 2 && !pOnly.timedOut;
+        double saved = pOnly.timeMs - withD.timeMs;
+        String verdict = String.format(Locale.US,
+                "  -> D term: %s%.0f ms on this full speed move (%.0f%% %s than P only at KP %.4f)%s\n",
+                saved >= 0 ? "saves " : "costs ", Math.abs(saved), 100 * Math.abs(saved) / Math.max(1, pOnly.timeMs),
+                saved >= 0 ? "faster" : "slower", pOnlyKp,
+                pClean ? "" : String.format(Locale.US, "; P only still overshot %.2f %s, so the real gain is larger", pOnly.overshoot, unit));
+        report.append(verdict);
+        writeLogLine("#" + verdict.trim());
+        gotoPose(from[0], from[1], from[2]);
+    }
+
+    /** Untimed setup to 'from', a rest, then one timed move to 'to'. Null if aborted. */
+    private MoveResult timedMove(double[] from, double[] to, String label) {
+        phase = label + ": setup";
+        if (!gotoPose(from[0], from[1], from[2])) return null;
+        rest("before " + label, MIN_REST_MS);
+        if (aborted) return null;
+        phase = label;
+        MoveResult r = runMove(to[0], to[1], to[2]);
+        if (r != null) restAfterDriving(r.timeMs);
+        return r;
     }
 
     // =====================================================================================
@@ -1099,7 +1232,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
 
         double t0 = runtime.milliseconds();
         double last = t0;
-        double settleStart = -1, creepStart = -1, floorMsInCreep = 0, capMs = 0;
+        double settleStart = -1, creepStart = -1, floorMsInCreep = 0, dHeldMsInCreep = 0, capMs = 0;
         int lastSign = 0;
         while (opModeIsActive() && !checkAbort()) {
             double now = runtime.milliseconds();
@@ -1159,22 +1292,32 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
 
             double axial = ex * Math.cos(h) + ey * Math.sin(h);
             double strafeLeft = -ex * Math.sin(h) + ey * Math.cos(h);
+            // Robot-frame speeds (the error shrinks at these rates when moving toward the target)
+            double vAxial = velX * Math.cos(h) + velY * Math.sin(h);
+            double vLeft = -velX * Math.sin(h) + velY * Math.cos(h);
+            double omega = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
             double zb = posTol * p[P_ZERO_BAND];
             double hzb = headTol * p[P_ZERO_BAND];
-            double pa = axisPower(axial, p[P_AXIAL_KP], p[P_AXIAL_MIN], zb);
-            double ps = axisPower(strafeLeft, p[P_STRAFE_KP], p[P_STRAFE_MIN], zb);
+            double pa = axisPower(axial, vAxial, p[P_AXIAL_KP], p[P_AXIAL_KD], p[P_AXIAL_MIN], zb);
+            double ps = axisPower(strafeLeft, vLeft, p[P_STRAFE_KP], p[P_STRAFE_KD], p[P_STRAFE_MIN], zb);
             double scale = Math.max(Math.abs(pa) / p[P_AXIAL_MAX], Math.abs(ps) / p[P_STRAFE_MAX]);
             if (scale > 1.0) { pa /= scale; ps /= scale; }
-            double pw = headingPower(headErr, hzb, !stopped);
+            double pw = headingPower(headErr, omega, hzb, !stopped);
             setDrive(pa, ps, pw);
 
             // Measurements on the primary axis power
             double prim = res.axis == 0 ? pa : (res.axis == 1 ? ps : pw);
+            double primAxisErr = res.axis == 0 ? axial : (res.axis == 1 ? strafeLeft : headErr);
+            double primZb = res.axis == 2 ? Math.toRadians(hzb) : zb;
             double floor = p[AXIS_MIN[res.axis]], cap = p[AXIS_MAX[res.axis]];
             boolean atFloor = prim != 0 && Math.abs(Math.abs(prim) - floor) < 1e-6;
+            // D braking holds the power at 0 or backward although the target is still ahead
+            boolean dHeld = p[AXIS_KD[res.axis]] > 0 && Math.abs(primAxisErr) >= primZb
+                    && (prim == 0 || Math.signum(prim) != Math.signum(primAxisErr));
             if (Math.abs(prim) >= cap - 1e-6) capMs += dt;
             if (creepStart < 0 && Math.abs(primErr) < creepZone) creepStart = now;
             if (creepStart >= 0 && atFloor) floorMsInCreep += dt;
+            if (creepStart >= 0 && dHeld) dHeldMsInCreep += dt;
             boolean primOk = res.axis == 2 ? headOk : posOk;
             if (stopped && !primOk && atFloor) res.stallMs += dt;
 
@@ -1193,21 +1336,31 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         if (creepStart >= 0) {
             res.creepMs = end - creepStart;
             res.floorFractionInCreep = res.creepMs > 0 ? floorMsInCreep / res.creepMs : 0;
+            res.dHeldFractionInCreep = res.creepMs > 0 ? dHeldMsInCreep / res.creepMs : 0;
         }
         res.capFraction = res.timeMs > 0 ? capMs / res.timeMs : 0;
         return (aborted || !opModeIsActive()) ? null : res;
     }
 
-    private double axisPower(double err, double kp, double minPower, double zeroBand) {
+    /**
+     * PD power on one axis. err = distance to go (robot frame), vel = speed along the same axis.
+     * MIN floor only while pushing toward the target; D braking (power 0 or backward) is allowed,
+     * but braking power smaller than MIN is dropped to 0 (the BRAKE zero-power mode brakes).
+     */
+    private double axisPower(double err, double vel, double kp, double kd, double minPower, double zeroBand) {
         if (Math.abs(err) < zeroBand) return 0.0;
-        double power = err * kp;
-        if (Math.abs(power) < minPower) power = Math.signum(err) * minPower;
+        double power = err * kp - kd * vel;
+        if (Math.signum(power) == Math.signum(err) || power == 0) {
+            if (Math.abs(power) < minPower) power = Math.signum(err) * minPower;
+        } else if (Math.abs(power) < minPower) {
+            power = 0.0;
+        }
         return power;
     }
 
-    private double headingPower(double errRad, double zeroBandDeg, boolean moving) {
+    private double headingPower(double errRad, double omegaRad, double zeroBandDeg, boolean moving) {
         if (Math.abs(Math.toDegrees(errRad)) < zeroBandDeg) return 0.0;
-        double raw = errRad * p[P_HEADING_KP];
+        double raw = errRad * p[P_HEADING_KP] - p[P_HEADING_KD] * omegaRad;
         raw = Math.max(-p[P_TURN_MAX], Math.min(p[P_TURN_MAX], raw));
         if (!moving && Math.abs(raw) < p[P_TURN_MIN]) raw = Math.signum(errRad) * p[P_TURN_MIN];
         return raw;
@@ -1398,6 +1551,9 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         start[P_TURN_MIN] = MIN_TURN_POWER;
         start[P_TURN_MAX] = MAX_TURN_POWER;
         start[P_ZERO_BAND] = ZERO_POWER_BAND_FRACTION;
+        start[P_AXIAL_KD] = AXIAL_KD;
+        start[P_STRAFE_KD] = STRAFE_KD;
+        start[P_HEADING_KD] = HEADING_KD;
         System.arraycopy(start, 0, p, 0, N_PARAMS);
     }
 
@@ -1413,14 +1569,21 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         MIN_TURN_POWER = p[P_TURN_MIN];
         MAX_TURN_POWER = p[P_TURN_MAX];
         ZERO_POWER_BAND_FRACTION = p[P_ZERO_BAND];
+        AXIAL_KD = p[P_AXIAL_KD];
+        STRAFE_KD = p[P_STRAFE_KD];
+        HEADING_KD = p[P_HEADING_KD];
     }
 
     private String valuesShort(int axis) {
         if (axis >= 0) {
-            return String.format(Locale.US, "KP %.4f MIN %.3f MAX %.2f", p[AXIS_KP[axis]], p[AXIS_MIN[axis]], p[AXIS_MAX[axis]]);
+            return String.format(Locale.US, "KP %.4f KD %.4f MIN %.3f MAX %.2f",
+                    p[AXIS_KP[axis]], p[AXIS_KD[axis]], p[AXIS_MIN[axis]], p[AXIS_MAX[axis]]);
         }
-        return String.format(Locale.US, "aKP %.4f aMin %.3f aMax %.2f | sKP %.4f sMin %.3f sMax %.2f | hKP %.2f tMin %.3f tMax %.2f",
-                p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+        return String.format(Locale.US,
+                "aKP %.4f aKD %.4f aMin %.3f aMax %.2f | sKP %.4f sKD %.4f sMin %.3f sMax %.2f | hKP %.2f hKD %.3f tMin %.3f tMax %.2f",
+                p[P_AXIAL_KP], p[P_AXIAL_KD], p[P_AXIAL_MIN], p[P_AXIAL_MAX],
+                p[P_STRAFE_KP], p[P_STRAFE_KD], p[P_STRAFE_MIN], p[P_STRAFE_MAX],
+                p[P_HEADING_KP], p[P_HEADING_KD], p[P_TURN_MIN], p[P_TURN_MAX]);
     }
 
     private String valuesText() {
@@ -1492,16 +1655,22 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     private String lastSavedStep = "";
     private boolean progressLoaded = false;
 
+    // Same order as PARAM_NAMES, then the two pod offsets
+    private static final int V_POD_X = N_PARAMS, V_POD_Y = N_PARAMS + 1;
+
     private double[] currentStaticValues() {
         return new double[]{AXIAL_KP, AXIAL_MIN_POWER, AXIAL_MAX_POWER, STRAFE_KP, STRAFE_MIN_POWER, STRAFE_MAX_POWER,
-                HEADING_KP, MIN_TURN_POWER, MAX_TURN_POWER, ZERO_POWER_BAND_FRACTION, X_POD_OFFSET_IN, Y_POD_OFFSET_IN};
+                HEADING_KP, MIN_TURN_POWER, MAX_TURN_POWER, ZERO_POWER_BAND_FRACTION,
+                AXIAL_KD, STRAFE_KD, HEADING_KD, X_POD_OFFSET_IN, Y_POD_OFFSET_IN};
     }
 
     private void setStaticValues(double[] v) {
         AXIAL_KP = v[0]; AXIAL_MIN_POWER = v[1]; AXIAL_MAX_POWER = v[2];
         STRAFE_KP = v[3]; STRAFE_MIN_POWER = v[4]; STRAFE_MAX_POWER = v[5];
         HEADING_KP = v[6]; MIN_TURN_POWER = v[7]; MAX_TURN_POWER = v[8];
-        ZERO_POWER_BAND_FRACTION = v[9]; X_POD_OFFSET_IN = v[10]; Y_POD_OFFSET_IN = v[11];
+        ZERO_POWER_BAND_FRACTION = v[9];
+        AXIAL_KD = v[10]; STRAFE_KD = v[11]; HEADING_KD = v[12];
+        X_POD_OFFSET_IN = v[V_POD_X]; Y_POD_OFFSET_IN = v[V_POD_Y];
     }
 
     private void clearProgressState() {
@@ -1511,6 +1680,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             refinedDone[i] = false;
             calcKp[i] = Double.NaN;
             measuredKs[i] = Double.NaN;
+            measuredKv[i] = Double.NaN;
         }
         savedAt = "";
         lastSavedStep = "";
@@ -1528,6 +1698,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         for (int i = 0; i < 3; i++) {
             pr.setProperty("calc_kp_" + i, Double.toString(calcKp[i]));
             pr.setProperty("start_power_" + i, Double.toString(measuredKs[i]));
+            pr.setProperty("speed_per_power_" + i, Double.toString(measuredKv[i]));
             pr.setProperty("refined_" + i, Boolean.toString(refinedDone[i]));
         }
         pr.setProperty("last_step", step);
@@ -1558,14 +1729,15 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         }
         double[] v = currentStaticValues();
         for (int k = 0; k < N_PARAMS; k++) v[k] = readDouble(pr, PARAM_NAMES[k], v[k]);
-        v[10] = readDouble(pr, "X_POD_OFFSET_IN", v[10]);
-        v[11] = readDouble(pr, "Y_POD_OFFSET_IN", v[11]);
+        v[V_POD_X] = readDouble(pr, "X_POD_OFFSET_IN", v[V_POD_X]);
+        v[V_POD_Y] = readDouble(pr, "Y_POD_OFFSET_IN", v[V_POD_Y]);
         setStaticValues(v);
         podsDone = Boolean.parseBoolean(pr.getProperty("pods_done", "false"));
         benchmarkCount = (int) readDouble(pr, "benchmarks", 0);
         for (int i = 0; i < 3; i++) {
             calcKp[i] = readDouble(pr, "calc_kp_" + i, Double.NaN);
             measuredKs[i] = readDouble(pr, "start_power_" + i, Double.NaN);
+            measuredKv[i] = readDouble(pr, "speed_per_power_" + i, Double.NaN);
             refinedDone[i] = Boolean.parseBoolean(pr.getProperty("refined_" + i, "false"));
         }
         savedAt = pr.getProperty("saved_at", "");
