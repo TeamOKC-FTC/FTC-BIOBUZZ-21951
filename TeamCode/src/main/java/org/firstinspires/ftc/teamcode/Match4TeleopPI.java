@@ -183,8 +183,8 @@ public class Match4TeleopPI extends LinearOpMode {
     private final boolean[] buttonLastState = new boolean[11];
 
     // Pinpoint Pod Offsets (in Inches)
-    private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
-    private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
+    private double xPodOffsetInches = -3.123; // X pod offset + is left sideways from robot center (DriveTunerV3 Mode 0, 12-17; was -3.600)
+    private double yPodOffsetInches = -6.429; // Y pod offset + is forward from robot center (DriveTunerV3 Mode 0, 12-17; was -6.500)
 
     private double laucherToRobotCenterX=-9.0;
     private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
@@ -214,7 +214,8 @@ public class Match4TeleopPI extends LinearOpMode {
     private String aimMethod = "OFF"; // which data the B-aim used this loop: OFF, PINPOINT, TAGS, or TAGS HELD (shown in telemetry)
     private static final double LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC = 20.0; // only trust Limelight when turning slower than this (motion blur)
     // Heading correction tuning (PI version).
-    //   Turn power while correcting = sign(error) * MIN_TURN_POWER + Kp * error + I, capped at the max turn power.
+    //   Turn power while correcting = sign(error) * MIN_TURN_POWER + Kp * error + I - Kd * turn speed,
+    //   capped at the max turn power. D brakes as the robot nears the target so it doesn't coast past it.
     //   Settles (power exactly 0, so BRAKE holds) once error < HEADING_SETTLE_DEGREES, and stays settled
     //   until error > HEADING_TOLERANCE_DEGREES (hysteresis - stops the jitter at the 2 deg edge).
     //   I only builds inside HEADING_I_ZONE_DEGREES; outside it I is frozen (kept, not reset) so a robot
@@ -225,6 +226,7 @@ public class Match4TeleopPI extends LinearOpMode {
     private static final double MAX_TURN_POWER = 0.4;  // base correction power ceiling, reached by ~14 deg error
     private static final double HEADING_KP = 1.0;      // power per radian of error (10 deg -> 0.15 + 0.17 = 0.32)
     private static final double HEADING_KI = 13.0;     // I build rate, power per (radian * second): ~+0.1 after 0.3 s stuck at 1.5 deg
+    private static final double HEADING_KD = 0.0946;   // power per rad/s of turn speed (DriveTunerV3 yaw, 12-17); not scaled by stick/B
     private static final double HEADING_I_MAX = 0.10;  // the stored I is clipped to +/- this
     private static final double HEADING_I_ZONE_DEGREES = 4.0;    // I only builds when error is inside this
     private static final double HEADING_SETTLE_DEGREES = 1.0;    // inner band: settle here, power 0, I reset
@@ -236,7 +238,8 @@ public class Match4TeleopPI extends LinearOpMode {
     private double lastHeadingTimeSec = -1.0;
     private double lastYaw = 0.0;           // last turn power sent (for telemetry)
     private static final double MAX_TURN_AGGRESSION = 1.5; // pushing the stick to full deflection scales gain/ceiling up to this factor (reaches full motor power)
-    private static final double B_AIM_STICK_EQUIVALENT = 0.75; // while B is held, turn as hard as the right stick pushed this far
+    private static final double B_AIM_STICK_EQUIVALENT = 0.75; // while B is held, Kp is scaled as if the right stick were pushed this far
+    private static final double B_AIM_MAX_TURN_POWER = 0.80;   // turn power ceiling while B is held (was 0.54). Needs HEADING_KD: without D this much power overshoots
 
     @Override
     public void runOpMode() {
@@ -745,7 +748,7 @@ public class Match4TeleopPI extends LinearOpMode {
             aggression = 1.0 + t * (MAX_TURN_AGGRESSION - 1.0);
         }
         double effectiveKp = HEADING_KP * aggression;
-        double effectiveMaxTurnPower = MAX_TURN_POWER * aggression;
+        double effectiveMaxTurnPower = gamepad1.b ? B_AIM_MAX_TURN_POWER : MAX_TURN_POWER * aggression;
 
         // Time since last loop, for the integrator
         double nowSec = runtime.seconds();
@@ -783,7 +786,8 @@ public class Match4TeleopPI extends LinearOpMode {
                 headingI += HEADING_KI * headingError * dt;
                 headingI = Math.max(-HEADING_I_MAX, Math.min(HEADING_I_MAX, headingI));
             }
-            yaw = errorSign * MIN_TURN_POWER + effectiveKp * headingError + headingI;
+            double turnRateRadPerSec = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS); // signed, + = left
+            yaw = errorSign * MIN_TURN_POWER + effectiveKp * headingError + headingI - HEADING_KD * turnRateRadPerSec;
             yaw = Math.max(-effectiveMaxTurnPower, Math.min(effectiveMaxTurnPower, yaw));
         }
         lastYaw = yaw;

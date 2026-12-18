@@ -84,8 +84,8 @@ public class Match4Start1Avg extends LinearOpMode {
     private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
 
     // Pinpoint Pod Offsets (in Inches)
-    private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
-    private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
+    private double xPodOffsetInches = -3.123; // X pod offset + is left sideways from robot center (DriveTunerV3 Mode 0, 12-17; was -3.600)
+    private double yPodOffsetInches = -6.429; // Y pod offset + is forward from robot center (DriveTunerV3 Mode 0, 12-17; was -6.500)
 
     // =========================================================================================
     // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
@@ -224,20 +224,24 @@ public class Match4Start1Avg extends LinearOpMode {
     private double backoffStartYInches;
     private double backoffStartTimeMs;
 
-    // Heading correction tuning (gains will be updated from the DriveTunerV3 runs)
-    private static final double MIN_TURN_POWER = 0.17; // measured minimum power to overcome drivetrain static friction
-    private static final double MAX_TURN_POWER = 0.6;  // correction power ceiling (was 0.4, large turns were slow)
-    private static final double HEADING_KP = 1.43;     // tuned so ~10 deg error yields ~0.25 power
+    // Waypoint gains from DriveTunerV3, 12-17. Each axis: power = KP x error - KD x speed (D brakes
+    // before the target so the high KP / MAX values don't overshoot).
+    // Heading correction tuning
+    private static final double MIN_TURN_POWER = 0.159; // minimum power to overcome drivetrain static friction (was 0.17)
+    private static final double MAX_TURN_POWER = 1.0;  // correction power ceiling (was 0.6)
+    private static final double HEADING_KP = 1.794;    // power per radian of error (was 1.43)
+    private static final double HEADING_KD = 0.0946;   // power per rad/s of turn speed
 
-    // Axial (forward/back) control tuning for moveToWaypoint (gains will be updated from the DriveTunerV3 runs).
+    // Axial (forward/back) control tuning for moveToWaypoint (DriveTunerV3, 12-17).
     private static final double AXIAL_KP = 0.027;          // power per inch of forward/back error
-    private static final double AXIAL_MIN_POWER = 0.15;    // floor so the last few inches don't crawl (was 0.12)
+    private static final double AXIAL_KD = 0.0032;         // power per in/s of forward/back speed
+    private static final double AXIAL_MIN_POWER = 0.155;   // floor so the last few inches don't crawl (was 0.15)
     private static final double AXIAL_MAX_POWER = 1.0;     // power ceiling (Match4: was 0.6)
 
     // Drive into the flower (driveUntilStall): straight forward at a fixed power, no heading
     // correction (the open flippers hit the wall and square the robot up), until it stalls.
     // Placed after AXIAL_MIN_POWER because Java won't let a constant use one declared below it.
-    private static final double STALL_PUSH_POWER = AXIAL_MIN_POWER + 0.10; // 0.25 push power (kept low for initial testing; planned 0.30 = +0.15)
+    private static final double STALL_PUSH_POWER = AXIAL_MIN_POWER + 0.10; // 0.255 push power (kept low for initial testing; planned 0.30 = +0.15)
     private static final double STALL_ARM_INCHES = 3.0;        // must travel this far before a stall can be detected (a slow start can't trigger it)
     private static final double STALL_CONFIRM_MS = 100;        // speed must stay under STOP_VELOCITY_THRESHOLD this long to count as a stall
     private static final double STALL_HEADING_CHANGE_DEG = 5.0; // once armed, heading this far off the start AND less square to the wall = hit off center and rotating: stop
@@ -254,10 +258,15 @@ public class Match4Start1Avg extends LinearOpMode {
     private double stallDetectedAtMs = -1;
     private String stallDriveResult = "-";                     // telemetry: how the last drive-in ended
 
-    // Strafe (left/right) control tuning for moveToWaypoint (gains will be updated from the DriveTunerV3 runs).
-    private static final double STRAFE_KP = 0.035;         // power per inch of left/right error
-    private static final double STRAFE_MIN_POWER = 0.22;   // floor so the last few inches don't crawl (was 0.16, stalled strafes)
+    // Strafe (left/right) control tuning for moveToWaypoint (DriveTunerV3, 12-17).
+    private static final double STRAFE_KP = 0.0691;        // power per inch of left/right error (was 0.035)
+    private static final double STRAFE_KD = 0.0057;        // power per in/s of left/right speed
+    private static final double STRAFE_MIN_POWER = 0.309;  // floor so the last few inches don't crawl (was 0.22)
     private static final double STRAFE_MAX_POWER = 1.0;    // power ceiling (Match4: was 0.6)
+
+    // D on forward/strafe for pass-through waypoints (requireFullStop = false). false = no braking into a
+    // waypoint the robot doesn't stop at. The turn D is always on. The tuner only tested full stops.
+    private static final boolean PASS_THROUGH_USES_D = false;
 
     // Move tolerances
     private static final double POSITION_TOLERANCE_INCHES = 1.5;
@@ -544,11 +553,12 @@ public class Match4Start1Avg extends LinearOpMode {
         }
     }
 
-    private double computeHeadingCorrectionPower(double headingErrorRad, double zeroPowerBandDegrees, boolean robotMoving) {
+    private double computeHeadingCorrectionPower(double headingErrorRad, double angularVelRadPerSec,
+                                                 double zeroPowerBandDegrees, boolean robotMoving) {
         if (Math.abs(Math.toDegrees(headingErrorRad)) < zeroPowerBandDegrees) {
             return 0.0;
         }
-        double rawYaw = headingErrorRad * HEADING_KP;
+        double rawYaw = headingErrorRad * HEADING_KP - HEADING_KD * angularVelRadPerSec;
         rawYaw = Math.max(-MAX_TURN_POWER, Math.min(MAX_TURN_POWER, rawYaw));
         // The MIN_TURN_POWER floor is only needed to break static friction when the robot is stopped.
         // While the robot is already moving, use plain proportional power so small heading
@@ -559,14 +569,24 @@ public class Match4Start1Avg extends LinearOpMode {
         return rawYaw;
     }
 
-    private double computeAxisPower(double errorInches, double kp, double minPower,
-                                    double zeroPowerBandInches) {
+    /**
+     * PD power on one axis (same as axisPower() in DriveWaypointTunerV3).
+     * velInchesPerSec = robot speed along the same axis. The MIN floor applies only while pushing
+     * toward the target. Braking (power away from the target) is allowed, but braking power smaller
+     * than MIN is dropped to 0 (the motors' BRAKE mode brakes).
+     */
+    private double computeAxisPower(double errorInches, double velInchesPerSec, double kp, double kd,
+                                    double minPower, double zeroPowerBandInches) {
         if (Math.abs(errorInches) < zeroPowerBandInches) {
             return 0.0;
         }
-        double power = errorInches * kp;
-        if (Math.abs(power) < minPower) {
-            power = Math.signum(errorInches) * minPower;
+        double power = errorInches * kp - velInchesPerSec * kd;
+        if (power == 0 || Math.signum(power) == Math.signum(errorInches)) {
+            if (Math.abs(power) < minPower) {
+                power = Math.signum(errorInches) * minPower;
+            }
+        } else if (Math.abs(power) < minPower) {
+            power = 0.0;
         }
         return power;
     }
@@ -657,15 +677,23 @@ public class Match4Start1Avg extends LinearOpMode {
         double translationZeroBand = positionToleranceInches * ZERO_POWER_BAND_FRACTION;
         double headingZeroBand = headingToleranceDegrees * ZERO_POWER_BAND_FRACTION;
 
-        double axialPower  = computeAxisPower(robotAxial,      AXIAL_KP,  AXIAL_MIN_POWER,  translationZeroBand);
-        double strafePower = computeAxisPower(robotStrafeLeft, STRAFE_KP, STRAFE_MIN_POWER, translationZeroBand);
+        // Robot-frame speeds for the D term
+        double velAxial = velX * Math.cos(currentHeadingRad) + velY * Math.sin(currentHeadingRad);
+        double velStrafeLeft = -velX * Math.sin(currentHeadingRad) + velY * Math.cos(currentHeadingRad);
+        double angularVelRadPerSec = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
+        boolean useD = requireFullStop || PASS_THROUGH_USES_D;
+        double axialKd = useD ? AXIAL_KD : 0.0;
+        double strafeKd = useD ? STRAFE_KD : 0.0;
+
+        double axialPower  = computeAxisPower(robotAxial,      velAxial,      AXIAL_KP,  axialKd,  AXIAL_MIN_POWER,  translationZeroBand);
+        double strafePower = computeAxisPower(robotStrafeLeft, velStrafeLeft, STRAFE_KP, strafeKd, STRAFE_MIN_POWER, translationZeroBand);
 
         double scale = Math.max(Math.abs(axialPower) / AXIAL_MAX_POWER, Math.abs(strafePower) / STRAFE_MAX_POWER);
         if (scale > 1.0) {
             axialPower  /= scale;
             strafePower /= scale;
         }
-        double yawPower = computeHeadingCorrectionPower(headingErrorRad, headingZeroBand, !robotStopped);
+        double yawPower = computeHeadingCorrectionPower(headingErrorRad, angularVelRadPerSec, headingZeroBand, !robotStopped);
 
         double frontLeftPower = axialPower - strafePower - yawPower;
         double frontRightPower = axialPower + strafePower + yawPower;

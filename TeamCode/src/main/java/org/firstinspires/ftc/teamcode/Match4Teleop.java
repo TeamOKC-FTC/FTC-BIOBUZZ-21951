@@ -180,8 +180,8 @@ public class Match4Teleop extends LinearOpMode {
     private final boolean[] buttonLastState = new boolean[11];
 
     // Pinpoint Pod Offsets (in Inches)
-    private double xPodOffsetInches = -3.600; // X pod offset + is left sideways from robot center (-84 mm)
-    private double yPodOffsetInches = -(17.0/2.0-2.0); // Y pod offset + is forward from robot center (-168 mm)
+    private double xPodOffsetInches = -3.123; // X pod offset + is left sideways from robot center (DriveTunerV3 Mode 0, 12-17; was -3.600)
+    private double yPodOffsetInches = -6.429; // Y pod offset + is forward from robot center (DriveTunerV3 Mode 0, 12-17; was -6.500)
 
     private double laucherToRobotCenterX=-9.0;
     private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
