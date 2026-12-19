@@ -58,27 +58,27 @@ import java.util.Locale;
  *           Run this FIRST.
  *   MODE 1  AUTO TUNE - for each axis in TUNE_GROUP (1 translation, 2 strafe, 3 yaw, 0 = all
  *           three then a combined check):
- *        a) MEASURE the robot: power needed to start moving (-> MIN power), speed per power,
- *           speed-up time and braking (stop distance after power cut).
- *        b) CALCULATE: MIN power = start-moving power + MIN_POWER_MARGIN. KP = the largest KP
- *           that can still stop in time (TARGET_DAMPING margin). The first refine run uses the
- *           current KP; the calculated KP is jumped to only if that run's data agrees
- *           (clean -> jump up to it, overshoot -> jump down to it).
- *        c) REFINE: run the test course, look at every move, and change only what the data
- *           points to:
- *             overshoot / hunting back and forth  -> raise KD (up to KD_TRIES_PER_PUSH times),
- *                                                     then undo the last push or lower KP
- *             stalled short of the target          -> raise MIN power
- *             slow creep at the MIN power floor    -> raise MIN power
- *             slow creep held back by D braking    -> lower KD (and stop raising it)
- *             clean                                -> push MAX power (if long moves sit at MAX), else KP up
- *           Stops when a clean run has nothing left to push, or after MAX_ITERATIONS.
- *           Every change and its reason is shown and logged.
+ *        a) MEASURE the robot (skipped if saved): start-moving power, speed per power, braking.
+ *           The speed per power is used to guess KD for each new KP.
+ *        b) REFINE for the FASTEST LONG MOVE (LONG_IN, 30 in). Starts at the Match4 auto values and
+ *           only tests KP values above them:
+ *             1. Time the start values.
+ *             2. Raise KP x KP_STEP. At each KP, search for the KD that fits it: too much overshoot
+ *                -> more KD; stops well short of the overshoot limit -> less KD (it braked too early).
+ *                Every KP gets its own KD search, so nothing found at one KP blocks the next.
+ *             3. Stop after KP_LEVELS_WITHOUT_GAIN KP levels in a row that are not faster.
+ *             4. Try a higher MIN power; keep it only if faster.
+ *             5. CONFIRM: time the start values and the winner again, back to back. If the winner is
+ *                not clean or not faster, the next best is tried, else the start values are kept.
+ *           A run is OK if overshoot is within the limit (long moves MAX_LONG_OVERSHOOT_IN, short
+ *           moves MAX_OVERSHOOT_IN) and it is stopped in tolerance within RECOVERY_LIMIT_MS of
+ *           passing the target. The time includes the recovery.
  *           Control law per axis: power = KP x error - KD x speed (speed toward the target brakes),
  *           MIN floor only while pushing toward the target, capped at MAX.
- *        d) D CHECK (D_COMPARE): the long move once with the tuned values, then with KD = 0
- *           (KP lowered until it stops cleanly). The time difference is the D term's gain on a
- *           full speed move.
+ *           DRIVING BUDGET: all powered driving for one axis (measuring, setup moves, tests) stays
+ *           within DRIVE_BUDGET_S. The search stops early enough to leave room for the confirm runs.
+ *           Use a fresh battery for each axis (groups 1, 2, 3 one at a time).
+ *        c) D CHECK (only if D_COMPARE): the long move with the tuned values, then with KD = 0.
  *   MODE 2  BENCHMARK - every test course once with the current settings; time, overshoot,
  *           sideways slide and heading wobble per move.
  *
@@ -133,19 +133,19 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double FLIP_SPREAD_OK_IN = 0.10;    // the per-flip estimates should agree within this
     public static double FLIP_VERIFY_OK_IN = 0.15;    // verify flip must read within this of (0, 0) or nothing is saved
 
-    // ---------------- Drive settings: start values (copied from the V3 autos) ----------------
+    // ---------------- Drive settings: start values (copied from the Match4 autos, 12-18) ----------------
     public static double AXIAL_KP = 0.027;
-    public static double AXIAL_MIN_POWER = 0.15;
+    public static double AXIAL_MIN_POWER = 0.155;
     public static double AXIAL_MAX_POWER = 1.0;
-    public static double STRAFE_KP = 0.035;
-    public static double STRAFE_MIN_POWER = 0.22;
+    public static double STRAFE_KP = 0.0691;
+    public static double STRAFE_MIN_POWER = 0.309;
     public static double STRAFE_MAX_POWER = 1.0;
-    public static double HEADING_KP = 1.43;
-    public static double MIN_TURN_POWER = 0.17;
-    public static double MAX_TURN_POWER = 0.7;
-    public static double AXIAL_KD = 0.0;    // power per in/s of speed toward the target
-    public static double STRAFE_KD = 0.0;   // power per in/s
-    public static double HEADING_KD = 0.0;  // power per rad/s
+    public static double HEADING_KP = 1.794;
+    public static double MIN_TURN_POWER = 0.159;
+    public static double MAX_TURN_POWER = 1.0;
+    public static double AXIAL_KD = 0.0032;    // power per in/s of speed toward the target
+    public static double STRAFE_KD = 0.0057;   // power per in/s
+    public static double HEADING_KD = 0.0946;  // power per rad/s
     public static double ZERO_POWER_BAND_FRACTION = 0.5;   // not tuned
     public static double MAX_POWER_LIMIT = 1.0;            // the tuner never sets a MAX above this
 
@@ -168,35 +168,37 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double MIN_POWER_MARGIN = 0.02;      // MIN power = start-moving power + this
 
     // ---------------- Refining ----------------
-    public static int MAX_ITERATIONS = 14;
-    public static double KP_PUSH = 1.12;          // clean run: KP x this
-    public static double KP_CUT = 0.85;           // overshoot: KP x this (x KP_CUT^2 if overshoot > 2x limit)
+    public static double DRIVE_BUDGET_S = 165;       // most powered driving per axis (a battery lasts about 180 s); the confirm runs are reserved inside it
+    public static int MAX_ITERATIONS = 20;           // most course runs per axis before the confirm runs
+    public static double KP_STEP = 1.25;             // each KP level = the last one x this
+    public static int KD_TRIES_PER_KP = 4;           // runs per KP level to find its KD
+    public static double KD_UP = 1.35;               // too much overshoot: KD x this (until a good KD is known, then halfway)
+    public static double KD_DOWN = 0.8;              // braked too early: KD x this (until a bad KD is known, then halfway)
+    public static double EARLY_BRAKE_FRACTION = 0.5; // overshoot under this part of the limit = braked too early, try less KD
+    public static int KP_LEVELS_WITHOUT_GAIN = 2;    // stop after this many KP levels in a row that are not faster
+    public static double MIN_GAIN = 0.01;            // faster by less than this fraction is timing noise
     public static double MIN_POWER_STEP = 0.02;
-    public static double MAX_POWER_STEP = 0.10;
+    public static int MIN_POWER_TRIES = 2;
+    public static int CONFIRM_TRIES = 2;             // winners to check against the start values
+    public static double KP_CUT = 0.85;              // D check only: P-only KP x this after an overshoot
     public static double CREEP_ZONE_IN = 3.0;      // "creep" = time from this close to done
     public static double CREEP_ZONE_DEG = 6.0;
-    public static double CREEP_LIMIT_MS = 500;
-    public static double CAP_FRACTION_TO_PUSH_MAX = 0.25; // long moves spend this much time at MAX -> try more MAX
-    // D term
-    public static double KD_FIRST_KP_MULT = 2.0;  // first KD = the KD that would allow this x KP at the same damping (needs a measurement)
-    public static double KD_PUSH = 1.35;          // overshoot: KD x this
-    public static double KD_CUT = 0.8;            // creep held back by D: KD x this
-    public static int KD_TRIES_PER_PUSH = 2;      // KD raises to fix one overshoot before undoing / cutting KP
-    public static double D_CREEP_FRACTION = 0.3;  // creep time with D braking (power 0 or backward) above this -> too much D
-    public static boolean D_COMPARE = true;       // after refining: long move with D vs P only
+    public static boolean D_COMPARE = false;      // after refining: long move with D vs P only
     public static int D_COMPARE_TRIES = 3;        // P-only tries (KP x KP_CUT each) to find a clean stop
 
     // ---------------- Test courses ----------------
     public static double SHORT_IN = 14.0;
-    public static double LONG_IN = 48.0;          // trimmed to fit the strip
+    public static double LONG_IN = 30.0;          // the move that is tuned for speed (trimmed to fit the strip)
     public static double STRAFE_SHORT_IN = 8.0;
-    public static double STRAFE_LONG_IN = 24.0;   // trimmed to fit the strip
+    public static double STRAFE_LONG_IN = 30.0;   // trimmed to fit the strip
     public static double TURN_SHORT_DEG = 45.0;
     public static double TURN_LONG_DEG = 135.0;
     public static double PAUSE_BETWEEN_MOVES_MS = 250;
 
     // ---------------- Stability limits ----------------
-    public static double MAX_OVERSHOOT_IN = 0.75;
+    public static double MAX_OVERSHOOT_IN = 0.75;       // short moves
+    public static double MAX_LONG_OVERSHOOT_IN = 1.0;   // long moves
+    public static double RECOVERY_LIMIT_MS = 600;       // passing the target -> stopped in tolerance (includes the 150 ms dwell)
     public static double MAX_TURN_OVERSHOOT_DEG = 3.0;
     public static double MAX_CROSS_TRACK_IN = 2.0;
     public static double MAX_HEADING_WOBBLE_DEG = 5.0;
@@ -204,7 +206,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     // ---------------- Motor cool-down rests ----------------
     public static double REST_RATIO = 1.0;
     public static double MIN_REST_MS = 3000;
-    public static double LONG_REST_EVERY_DRIVE_S = 180;
+    public static double LONG_REST_EVERY_DRIVE_S = 90;
     public static double LONG_REST_MS = 60000;
 
     // ---------------- Parameter table ----------------
@@ -219,8 +221,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             "AXIAL_KD", "STRAFE_KD", "HEADING_KD"};
     private static final double[] PARAM_MIN = {0.010, 0.04, 0.30, 0.010, 0.04, 0.30, 0.30, 0.04, 0.30, 0.10, 0, 0, 0};
     private static final double[] PARAM_MAX = {0.200, 0.40, 1.00, 0.250, 0.45, 1.00, 8.00, 0.35, 1.00, 0.90, 0.05, 0.05, 0.60};
-    // First KD when no speed measurement is available
-    private static final double[] KD_FIRST_DEFAULT = {0.004, 0.005, 0.05};
+    // Speed per power (in/s, in/s, rad/s) when there is no measurement; only used to guess KD
+    private static final double[] KV_DEFAULT = {100, 60, 4.5};
 
     // Axis = 0 forward, 1 strafe, 2 yaw. Index of KP / KD / MIN / MAX for each axis.
     private static final String[] AXIS_NAMES = {"translation", "strafe", "yaw"};
@@ -262,6 +264,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         int axis;                 // 0 forward, 1 strafe, 2 yaw
         double timeMs, overshoot, crossTrackIn, turnOvershootDeg, headingWobbleDeg, voltage;
         double creepMs, floorFractionInCreep, stallMs, capFraction;
+        double length;            // primary distance, in or deg
+        double recoveryMs;        // from passing the target to done (0 = never passed it)
         double dHeldFractionInCreep;  // creep time where D braking held power at 0 or backward
         int crossings;            // primary error changed sign (hunting)
         boolean timedOut;
@@ -352,6 +356,9 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
                 tm.addLine(String.format(Locale.US,
                         "Robot at one END of the %.0f x %.0f in strip, centered, facing down it, back %.1f in from the end line.",
                         LANE_WIDTH_IN, LANE_LENGTH_IN, ROBOT_END_MARGIN_IN));
+            }
+            if (MODE == 1 && TUNE_GROUP == 0) {
+                tm.addLine(">>> Group 0 needs 3 batteries of driving. Run groups 1, 2, 3 one at a time, fresh battery each. <<<");
             }
             tm.addLine("B = abort while running, A = skip a rest.");
             tm.addData("Saved progress (Y toggles)", USE_SAVED_PROGRESS ? progressStatus() : "OFF - using dashboard/code values, fresh start");
@@ -558,6 +565,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         for (int axis : axes) {
             if (aborted || !opModeIsActive()) break;
             report.append("=== ").append(AXIS_NAMES[axis].toUpperCase(Locale.US)).append(" ===\n");
+            axisStartDrivenMs = totalDrivenMs;
             boolean haveSaved = !Double.isNaN(calcKp[axis]);
             if (SKIP_MEASURE) {
                 report.append("Measuring skipped (SKIP_MEASURE).\n");
@@ -675,20 +683,15 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         double kVunit = axis == 2 ? Math.toRadians(kV) : kV;   // heading KP is power per radian
         double kp = 1.0 / (4 * TARGET_DAMPING * TARGET_DAMPING * tEff * kVunit);
 
-        int ik = AXIS_KP[axis], imn = AXIS_MIN[axis];
-        double oldMin = p[imn];
-        calcKp[axis] = clamp(ik, kp);
-        p[imn] = clamp(imn, kS + MIN_POWER_MARGIN);   // MIN comes straight from the measurement
+        calcKp[axis] = clamp(AXIS_KP[axis], kp);
         measuredKs[axis] = kS;
         measuredKv[axis] = kVunit;
         report.append(String.format(Locale.US,
                 "Measured: %.1f %s per power, speed-up %.0f ms, braking time constant %.0f ms\n",
                 kV, axis == 2 ? "deg/s" : "in/s", tauA * 1000, tauB * 1000));
         report.append(String.format(Locale.US,
-                "Calculated: %s %.4f (now %.4f; used after the first run only if the data agrees), %s %.3f -> %.3f\n",
-                PARAM_NAMES[ik], calcKp[axis], p[ik], PARAM_NAMES[imn], oldMin, p[imn]));
-        report.append(String.format(Locale.US, "First %s if a run overshoots: %.4f (allows %.1fx KP at the same damping)\n",
-                PARAM_NAMES[AXIS_KD[axis]], kdFirst(axis), KD_FIRST_KP_MULT));
+                "For reference: KP without D %.4f, lowest useful MIN power %.3f (drive values not changed)\n",
+                calcKp[axis], kS + MIN_POWER_MARGIN));
         publishToDashboard();
         saveProgress("measured " + AXIS_NAMES[axis]);
     }
@@ -851,163 +854,222 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         return Math.max(-lim, Math.min(lim, v));
     }
 
-    // ---------- c) refine ----------
-    private void refineAxis(int axis) {
-        int ik = AXIS_KP[axis], ikd = AXIS_KD[axis], imn = AXIS_MIN[axis], imx = AXIS_MAX[axis];
-        double[] lastClean = null;
-        double[] bestClean = null;
-        double bestScore = Double.MAX_VALUE;
-        String lastChange = "none";
-        String lastPush = null;    // "kp" / "max": the last push from a clean run (undone if D can't fix its overshoot)
-        int kdTries = 0;           // KD raises since the last clean run
-        boolean kpCeiling = false, maxCeiling = false, kdCeiling = false;
-        double kSfloor = Double.isNaN(measuredKs[axis]) ? p[imn] - MIN_POWER_MARGIN : measuredKs[axis];
-        boolean calcUsed = Double.isNaN(calcKp[axis]);
+    // ---------- b) refine: fastest long move ----------
+    /** One course run, judged. */
+    private static class Score {
+        double[] values;          // the settings that were run
+        double longMs;            // average time of the long moves (what is being minimized)
+        double overshootUse;      // worst overshoot / its limit (1.0 = at the limit)
+        boolean ok, stalled;
+    }
 
-        for (int it = 1; it <= MAX_ITERATIONS && !aborted && opModeIsActive(); it++) {
-            List<MoveResult> rs = runCourse(axis, String.format(Locale.US, "%s refine #%d", AXIS_NAMES[axis], it));
-            if (aborted || rs == null) break;
+    private int refineRuns = 0;
+    private static final int SEARCH_MOVES = 4;
+    private double axisStartDrivenMs = 0;   // totalDrivenMs when this axis started (measuring included)
+    private double searchRunCostMs = 0;     // most driving one search run has taken on this axis
 
-            // Summarize the course
-            double time = 0, worstOver = 0, creep = 0, floorFrac = 0, stall = 0, capFrac = 0, wobble = 0, side = 0;
-            double dHeldFrac = 0;
-            int hunts = 0, timeouts = 0;
-            for (MoveResult r : rs) {
-                time += r.timeMs;
-                worstOver = Math.max(worstOver, r.overshoot);
-                creep = Math.max(creep, r.creepMs);
-                floorFrac = Math.max(floorFrac, r.floorFractionInCreep);
-                dHeldFrac = Math.max(dHeldFrac, r.dHeldFractionInCreep);
-                stall = Math.max(stall, r.stallMs);
-                capFrac = Math.max(capFrac, r.capFraction);
-                hunts = Math.max(hunts, r.crossings);
-                wobble = Math.max(wobble, axis == 2 ? 0 : r.headingWobbleDeg);
-                side = Math.max(side, axis == 2 ? 0 : r.crossTrackIn);
-                if (r.timedOut) timeouts++;
+    private double axisDrivenMs() { return totalDrivenMs - axisStartDrivenMs; }
+
+    /** Driving to keep for one confirm run (at most 2 x a search run). */
+    private double confirmRunCostMs() { return 2 * searchRunCostMs; }
+
+    /** True if one more search run still leaves room for the two confirm runs and the trip home. */
+    private boolean roomToSearch() {
+        return refineRuns < MAX_ITERATIONS
+                && axisDrivenMs() + searchRunCostMs + 2 * confirmRunCostMs() + 3000 <= DRIVE_BUDGET_S * 1000;
+    }
+
+    /** Runs the course with the current p and judges it. Null if aborted. */
+    private Score scoreRun(int axis, String what, boolean confirm) {
+        refineRuns++;
+        String label = String.format(Locale.US, "%s run #%d", AXIS_NAMES[axis], refineRuns);
+        lastChangeText = what;
+        double before = totalDrivenMs;
+        List<MoveResult> rs = runCourse(axis, label, confirm ? Integer.MAX_VALUE : SEARCH_MOVES);
+        if (aborted || rs == null || rs.isEmpty()) return null;
+        if (!confirm) searchRunCostMs = Math.max(searchRunCostMs, totalDrivenMs - before);
+
+        double longest = 0;
+        for (MoveResult r : rs) longest = Math.max(longest, r.length);
+        Score sc = new Score();
+        sc.values = p.clone();
+        double longSum = 0, worstLong = 0, worstShort = 0, recovery = 0, stall = 0, wobble = 0, side = 0, dHeld = 0;
+        int longN = 0, crossings = 0;
+        boolean timeout = false;
+        for (MoveResult r : rs) {
+            boolean isLong = r.length > 0.8 * longest;
+            double limit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : (isLong ? MAX_LONG_OVERSHOOT_IN : MAX_OVERSHOOT_IN);
+            if (isLong) { longSum += r.timeMs; longN++; worstLong = Math.max(worstLong, r.overshoot); }
+            else worstShort = Math.max(worstShort, r.overshoot);
+            sc.overshootUse = Math.max(sc.overshootUse, r.overshoot / limit);
+            recovery = Math.max(recovery, r.recoveryMs);
+            crossings = Math.max(crossings, r.crossings);
+            stall = Math.max(stall, r.stallMs);
+            dHeld = Math.max(dHeld, r.dHeldFractionInCreep);
+            timeout |= r.timedOut;
+            if (axis != 2) {
+                wobble = Math.max(wobble, r.headingWobbleDeg);
+                side = Math.max(side, r.crossTrackIn);
             }
-            double overLimit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : MAX_OVERSHOOT_IN;
-            String unit = axis == 2 ? "deg" : "in";
-            boolean overshot = worstOver > overLimit || hunts >= 2;
-            boolean stalled = timeouts > 0 || stall > 300;
-            boolean clean = !overshot && !stalled;
-
-            String summary = String.format(Locale.US,
-                    "#%d %s: %.0f ms, overshoot %.2f %s, hunting %d, creep %.0f ms (%.0f%% at MIN, %.0f%% D braking), stall %.0f ms, at MAX %.0f%%%s",
-                    it, valuesShort(axis), time, worstOver, unit, hunts, creep, floorFrac * 100, dHeldFrac * 100, stall, capFrac * 100,
-                    timeouts > 0 ? ", TIMEOUT" : "");
-            if (wobble > MAX_HEADING_WOBBLE_DEG || side > MAX_CROSS_TRACK_IN) {
-                summary += String.format(Locale.US, " (note: heading wobble %.1f deg, side slide %.1f in - tune yaw)", wobble, side);
-            }
-
-            String change;
-            if (clean) {
-                if (time < bestScore) { bestScore = time; bestClean = p.clone(); }
-                lastClean = p.clone();
-                kdTries = 0;
-                if (creep > CREEP_LIMIT_MS && dHeldFrac > D_CREEP_FRACTION && p[ikd] > 0) {
-                    p[ikd] = clamp(ikd, p[ikd] * KD_CUT);
-                    kdCeiling = true;
-                    change = String.format(Locale.US, "slow creep held back by D braking -> %s %.4f, stop raising KD", PARAM_NAMES[ikd], p[ikd]);
-                    lastChange = "kdcut";
-                    lastPush = null;
-                } else if (creep > CREEP_LIMIT_MS && floorFrac > 0.5 && p[imn] < kSfloor + 0.10 && p[imn] < PARAM_MAX[imn]) {
-                    p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
-                    change = String.format(Locale.US, "slow creep at the MIN floor -> %s %.3f", PARAM_NAMES[imn], p[imn]);
-                    lastChange = "min";
-                } else if (!maxCeiling && capFrac > CAP_FRACTION_TO_PUSH_MAX && p[imx] < MAX_POWER_LIMIT - 1e-6) {
-                    // Time at MAX is the biggest lever on long moves: try more MAX before more KP
-                    p[imx] = Math.min(MAX_POWER_LIMIT, clamp(imx, p[imx] + MAX_POWER_STEP));
-                    change = String.format(Locale.US, "clean, long moves at MAX -> push %s %.2f", PARAM_NAMES[imx], p[imx]);
-                    lastChange = "max";
-                    lastPush = "max";
-                } else if (!calcUsed && calcKp[axis] > p[ik] * KP_PUSH) {
-                    calcUsed = true;
-                    p[ik] = calcKp[axis];
-                    change = String.format(Locale.US, "clean -> jump to the calculated %s %.4f", PARAM_NAMES[ik], p[ik]);
-                    lastChange = "kp";
-                    lastPush = "kp";
-                } else if (!kpCeiling && p[ik] < PARAM_MAX[ik]) {
-                    calcUsed = true;
-                    p[ik] = clamp(ik, p[ik] * KP_PUSH);
-                    change = String.format(Locale.US, "clean -> push %s %.4f", PARAM_NAMES[ik], p[ik]);
-                    lastChange = "kp";
-                    lastPush = "kp";
-                } else {
-                    report.append(summary).append("\n  -> clean, nothing left to push: DONE\n");
-                    writeLogLine("# " + summary + " -> DONE");
-                    break;
-                }
-            } else if (stalled) {
-                p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
-                change = String.format(Locale.US, "stalled short of the target -> %s %.3f", PARAM_NAMES[imn], p[imn]);
-                lastChange = "min";
-            } else {
-                // Overshoot or hunting: first try more braking (D), then undo the last push, then cut KP
-                if (!kdCeiling && kdTries < KD_TRIES_PER_PUSH && p[ikd] < PARAM_MAX[ikd] - 1e-9) {
-                    double old = p[ikd];
-                    p[ikd] = old <= 0 ? clamp(ikd, kdFirst(axis)) : clamp(ikd, old * KD_PUSH);
-                    kdTries++;
-                    change = String.format(Locale.US, "overshoot/hunting -> more D: %s %.4f -> %.4f (try %d of %d)",
-                            PARAM_NAMES[ikd], old, p[ikd], kdTries, KD_TRIES_PER_PUSH);
-                    lastChange = "kd";
-                } else if (lastClean != null && lastPush != null) {
-                    if (lastPush.equals("kp")) kpCeiling = true; else maxCeiling = true;
-                    System.arraycopy(lastClean, 0, p, 0, N_PARAMS);
-                    change = "D could not fix the last push's overshoot -> back to the last clean values, stop pushing "
-                            + lastPush.toUpperCase(Locale.US);
-                    lastChange = "revert";
-                    lastPush = null;
-                    kdTries = 0;
-                } else {
-                    double cut = worstOver > 2 * overLimit ? KP_CUT * KP_CUT : KP_CUT;
-                    if (!calcUsed && calcKp[axis] < p[ik] * cut) {
-                        p[ik] = calcKp[axis];   // the measurement says KP is well too high: go straight there
-                    } else {
-                        p[ik] = clamp(ik, p[ik] * cut);
-                    }
-                    calcUsed = true;
-                    change = String.format(Locale.US, "overshoot/hunting -> %s %.4f", PARAM_NAMES[ik], p[ik]);
-                    if (hunts >= 2 && p[imn] > kSfloor + MIN_POWER_MARGIN + 0.01) {
-                        p[imn] = clamp(imn, p[imn] - MIN_POWER_STEP);
-                        change += String.format(Locale.US, ", %s %.3f", PARAM_NAMES[imn], p[imn]);
-                    }
-                    kpCeiling = true;
-                    lastChange = "cut";
-                    kdTries = 0;   // the lower KP gets fresh D tries
-                }
-            }
-            lastChangeText = change;
-            report.append(summary).append("\n  -> ").append(change).append("\n");
-            writeLogLine("# " + summary + " -> " + change);
-            RobotLog.ii("DriveTuner", summary + " -> " + change);
-            publishToDashboard();
-            saveProgress(AXIS_NAMES[axis] + " refine #" + it);
         }
-        if (bestClean != null) {
-            System.arraycopy(bestClean, 0, p, 0, N_PARAMS);
-            report.append(String.format(Locale.US, "Best clean %s: %s (%.0f ms)\n", AXIS_NAMES[axis], valuesShort(axis), bestScore));
-        } else {
-            report.append("No clean run found for ").append(AXIS_NAMES[axis]).append(" - check the log.\n");
+        sc.longMs = longSum / longN;
+        boolean overshot = sc.overshootUse > 1.0 || crossings > 2 || recovery > RECOVERY_LIMIT_MS;
+        sc.stalled = !overshot && (timeout || stall > 300);
+        sc.ok = !overshot && !sc.stalled && !timeout;
+
+        String unit = axis == 2 ? "deg" : "in";
+        String line = String.format(Locale.US,
+                "#%d %s | %s: long move %.0f ms, overshoot long %.2f short %.2f %s, recovery %.0f ms, crossings %d, stall %.0f ms, D braking %.0f%% of the approach, %.1fV, %.0f s driven -> %s",
+                refineRuns, what, valuesShort(axis), sc.longMs, worstLong, worstShort, unit, recovery, crossings, stall, dHeld * 100,
+                rs.get(0).voltage, axisDrivenMs() / 1000, sc.ok ? "OK" : (sc.stalled ? "STALLED" : "TOO MUCH OVERSHOOT"));
+        if (wobble > MAX_HEADING_WOBBLE_DEG || side > MAX_CROSS_TRACK_IN) {
+            line += String.format(Locale.US, " (note: heading wobble %.1f deg, side slide %.1f in)", wobble, side);
         }
+        report.append(line).append("\n");
+        writeLogLine("# " + line);
+        RobotLog.ii("DriveTuner", line);
+        return sc;
+    }
+
+    private static boolean faster(Score a, Score b) {
+        return b == null || a.longMs < b.longMs * (1 - MIN_GAIN);
+    }
+
+    /** Puts the best values so far (never a trial value) on the dashboard and in the progress file. */
+    private void saveBest(double[] best, String step) {
+        double[] trial = p.clone();
+        System.arraycopy(best, 0, p, 0, N_PARAMS);
+        publishToDashboard();
+        saveProgress(step);
+        System.arraycopy(trial, 0, p, 0, N_PARAMS);
     }
 
     /**
-     * First KD for an axis. Linear model (speed = kV x power, braking lag tEff):
-     *   tEff e'' + (1 + kV KD) e' + kV KP e = 0, damping = (1 + kV KD) / (2 sqrt(kV KP tEff)).
-     * At the calculated KP the damping is TARGET_DAMPING with KD = 0, so KD = (sqrt(m) - 1) / kV
-     * keeps that damping at m x KP.
+     * KD guess for a new KP: keeps the damping of the reference values. Linear model (speed =
+     * kV x power, braking lag tEff): damping = (1 + kV KD) / (2 sqrt(kV KP tEff)).
      */
-    private double kdFirst(int axis) {
-        if (Double.isNaN(measuredKv[axis]) || measuredKv[axis] <= 0) return KD_FIRST_DEFAULT[axis];
-        return (Math.sqrt(KD_FIRST_KP_MULT) - 1) / measuredKv[axis];
+    private double guessKd(int axis, double newKp, double refKp, double refKd) {
+        double kV = measuredKv[axis] > 0 ? measuredKv[axis] : KV_DEFAULT[axis];   // NaN > 0 is false
+        return clamp(AXIS_KD[axis], ((1 + kV * refKd) * Math.sqrt(newKp / refKp) - 1) / kV);
     }
 
-    // ---------- d) D check: long move with D vs P only ----------
+    private void refineAxis(int axis) {
+        int ik = AXIS_KP[axis], ikd = AXIS_KD[axis], imn = AXIS_MIN[axis], imx = AXIS_MAX[axis];
+        double[] begin = p.clone();
+        double[] result = begin;
+        List<Score> good = new ArrayList<>();   // OK runs that beat everything before them, fastest last
+        refineRuns = 0;
+        searchRunCostMs = 0;
+
+        Score startScore = scoreRun(axis, "start values", false);
+        if (startScore != null) {
+            Score best = startScore.ok ? startScore : null;
+            if (!startScore.ok) report.append("  (the start values are not OK by these limits)\n");
+            p[imx] = MAX_POWER_LIMIT;
+            double kp = begin[ik];
+            int noGain = 0;
+            boolean stop = false;
+
+            // KP levels, each with its own KD search
+            while (!stop && noGain < KP_LEVELS_WITHOUT_GAIN && kp < PARAM_MAX[ik] - 1e-9 && roomToSearch()) {
+                double[] ref = best != null ? best.values : begin;
+                kp = clamp(ik, kp * KP_STEP);
+                double kd = guessKd(axis, kp, ref[ik], ref[ikd]);
+                double kdBad = -1, kdGood = -1;   // highest KD that overshot, lowest KD that was OK at this KP
+                boolean gained = false;
+                for (int t = 0; t < KD_TRIES_PER_KP && roomToSearch(); t++) {
+                    p[ik] = kp;
+                    p[ikd] = kd;
+                    Score sc = scoreRun(axis, String.format(Locale.US, "KP level %.4f, KD try %d", kp, t + 1), false);
+                    if (sc == null) { stop = true; break; }
+                    if (sc.stalled) {
+                        if (p[imn] >= PARAM_MAX[imn] - 1e-9) break;
+                        p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
+                        continue;   // same KP and KD with more MIN power
+                    }
+                    double next;
+                    if (sc.ok) {
+                        if (faster(sc, best)) {
+                            best = sc;
+                            good.add(sc);
+                            gained = true;
+                            saveBest(sc.values, AXIS_NAMES[axis] + " run #" + refineRuns);
+                        }
+                        kdGood = kd;
+                        if (sc.overshootUse >= EARLY_BRAKE_FRACTION) break;   // uses the allowed overshoot: this is the KD
+                        next = kdBad >= 0 ? (kdBad + kdGood) / 2 : kd * KD_DOWN;
+                    } else {
+                        kdBad = kd;
+                        next = kdGood >= 0 ? (kdBad + kdGood) / 2 : Math.max(kd, 0.1 / KV_DEFAULT[axis]) * KD_UP;
+                    }
+                    next = clamp(ikd, next);
+                    if (Math.abs(next - kd) < 0.05 * Math.max(kd, 1e-6)) break;   // no useful change left
+                    kd = next;
+                }
+                noGain = gained ? 0 : noGain + 1;
+            }
+
+            // More MIN power, only if it is faster
+            for (int t = 0; !stop && best != null && t < MIN_POWER_TRIES && roomToSearch(); t++) {
+                System.arraycopy(best.values, 0, p, 0, N_PARAMS);
+                if (p[imn] >= PARAM_MAX[imn] - 1e-9) break;
+                p[imn] = clamp(imn, p[imn] + MIN_POWER_STEP);
+                Score sc = scoreRun(axis, "more MIN power", false);
+                if (sc == null) { stop = true; break; }
+                if (!sc.ok || !faster(sc, best)) break;
+                best = sc;
+                good.add(sc);
+                saveBest(sc.values, AXIS_NAMES[axis] + " run #" + refineRuns);
+            }
+
+            if (!stop && !roomToSearch()) report.append("Search ended by the driving budget / run limit.\n");
+
+            // Confirm against the start values, back to back (same battery and motor heat)
+            if (stop) {
+                if (best != null) result = best.values;
+                report.append("Stopped early: best values so far are NOT CONFIRMED.\n");
+            } else if (good.isEmpty()) {
+                report.append("Nothing OK was faster than the start values.\n");
+            } else {
+                System.arraycopy(begin, 0, p, 0, N_PARAMS);
+                Score again = scoreRun(axis, "CONFIRM start values", true);
+                boolean confirmed = false;
+                for (int t = 0; again != null && !confirmed && t < CONFIRM_TRIES && !good.isEmpty(); t++) {
+                    // The first winner's run is reserved; a second one only if the budget has room
+                    if (t > 0 && axisDrivenMs() + confirmRunCostMs() + 3000 > DRIVE_BUDGET_S * 1000) break;
+                    Score w = good.remove(good.size() - 1);
+                    System.arraycopy(w.values, 0, p, 0, N_PARAMS);
+                    Score c = scoreRun(axis, "CONFIRM winner", true);
+                    if (c == null) { again = null; break; }
+                    // If the start values are not OK by the limits, a clean winner is enough
+                    if (c.ok && (!again.ok || faster(c, again))) {
+                        confirmed = true;
+                        result = w.values;
+                        report.append(String.format(Locale.US, "CONFIRMED: long move %.0f ms -> %.0f ms (%.0f%% less time)\n",
+                                again.longMs, c.longMs, 100 * (1 - c.longMs / again.longMs)));
+                    }
+                }
+                if (again == null) {
+                    if (best != null) result = best.values;
+                    report.append("Stopped early: best values so far are NOT CONFIRMED.\n");
+                } else if (!confirmed) {
+                    report.append("No winner passed the confirm run: keeping the start values.\n");
+                }
+            }
+        }
+        System.arraycopy(result, 0, p, 0, N_PARAMS);
+        lastChangeText = "result: " + valuesShort(axis);
+        report.append("Result ").append(AXIS_NAMES[axis]).append(": ").append(valuesShort(axis)).append("\n");
+        publishToDashboard();
+        saveProgress(AXIS_NAMES[axis] + " result");
+    }
+
+    // ---------- c) D check: long move with D vs P only ----------
     private void compareD(int axis) {
         if (!D_COMPARE || aborted || !opModeIsActive()) return;
         int ik = AXIS_KP[axis], ikd = AXIS_KD[axis];
         String unit = axis == 2 ? "deg" : "in";
-        double overLimit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : MAX_OVERSHOOT_IN;
+        double overLimit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : MAX_LONG_OVERSHOOT_IN;
         if (p[ikd] <= 0) {
             report.append("D check ").append(AXIS_NAMES[axis]).append(": KD is 0, nothing to compare.\n");
             return;
@@ -1067,7 +1129,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         if (aborted) return null;
         phase = label;
         MoveResult r = runMove(to[0], to[1], to[2]);
-        if (r != null) restAfterDriving(r.timeMs);
+        if (r != null) restAfterDriving(0);
         return r;
     }
 
@@ -1077,21 +1139,29 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     /** {x, y, headingDeg} targets. Course 0 translation, 1 strafe, 2 yaw, 3 combined. The first entry is the untimed start pose. */
     private double[][] courseFor(int course) {
         switch (course) {
+            // The long move is centered in the strip, so an overshoot has room at both ends. Search runs
+            // use the first SEARCH_MOVES moves (short pair + one long pair); confirm runs and the
+            // benchmark use all of them (two long pairs, for a steadier average time).
             case 0: {
-                double x0 = xLow(0);
-                double longIn = Math.min(LONG_IN, xHigh(0) - x0 - 2);
+                double room = xHigh(0) - xLow(0);
+                double longIn = Math.min(LONG_IN, room - 2);
                 double shortIn = Math.min(SHORT_IN, longIn);
-                return new double[][]{{x0, 0, 0}, {x0 + shortIn, 0, 0}, {x0, 0, 0}, {x0 + longIn, 0, 0}, {x0, 0, 0}};
+                double x0 = xLow(0) + (room - longIn) / 2;
+                return new double[][]{{x0, 0, 0}, {x0 + shortIn, 0, 0}, {x0, 0, 0},
+                        {x0 + longIn, 0, 0}, {x0, 0, 0}, {x0 + longIn, 0, 0}, {x0, 0, 0}};
             }
             case 1: {
-                double x0 = xLow(90);
-                double longIn = Math.min(STRAFE_LONG_IN, xHigh(90) - x0 - 2);
+                double room = xHigh(90) - xLow(90);
+                double longIn = Math.min(STRAFE_LONG_IN, room - 2);
                 double shortIn = Math.min(STRAFE_SHORT_IN, longIn);
-                return new double[][]{{x0, 0, 90}, {x0 + shortIn, 0, 90}, {x0, 0, 90}, {x0 + longIn, 0, 90}, {x0, 0, 90}};
+                double x0 = xLow(90) + (room - longIn) / 2;
+                return new double[][]{{x0, 0, 90}, {x0 + shortIn, 0, 90}, {x0, 0, 90},
+                        {x0 + longIn, 0, 90}, {x0, 0, 90}, {x0 + longIn, 0, 90}, {x0, 0, 90}};
             }
             case 2: {
                 double c = centerX();
-                return new double[][]{{c, 0, 0}, {c, 0, TURN_SHORT_DEG}, {c, 0, 0}, {c, 0, TURN_LONG_DEG}, {c, 0, 0}};
+                return new double[][]{{c, 0, 0}, {c, 0, TURN_SHORT_DEG}, {c, 0, 0},
+                        {c, 0, TURN_LONG_DEG}, {c, 0, 0}, {c, 0, TURN_LONG_DEG}, {c, 0, 0}};
             }
             default: {
                 double x0 = turnXLow();
@@ -1103,6 +1173,11 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
 
     /** Drives to the course start (untimed), then runs and analyzes each move. Null if aborted. */
     private List<MoveResult> runCourse(int course, String label) {
+        return runCourse(course, label, Integer.MAX_VALUE);
+    }
+
+    /** Same, but only the first maxMoves moves of the course. */
+    private List<MoveResult> runCourse(int course, String label, int maxMoves) {
         double[][] c = courseFor(course);
         phase = label + ": setup";
         if (!gotoPose(c[0][0], c[0][1], c[0][2])) return null;
@@ -1110,17 +1185,15 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         if (aborted) return null;
         phase = label;
         List<MoveResult> out = new ArrayList<>();
-        double driven = 0;
-        for (int i = 1; i < c.length; i++) {
+        for (int i = 1; i < c.length && i <= maxMoves; i++) {
             if (aborted || !opModeIsActive()) return null;
             MoveResult r = runMove(c[i][0], c[i][1], c[i][2]);
             if (r == null) return null;
             out.add(r);
-            driven += r.timeMs;
             if (r.timedOut) break;
             pauseMs(PAUSE_BETWEEN_MOVES_MS);
         }
-        restAfterDriving(driven);
+        restAfterDriving(0);   // runMove() already counted the driving
         return out;
     }
 
@@ -1152,6 +1225,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     private boolean gotoPose(double x, double y, double hDeg) {
         if (aborted) return false;
         double[] saved = p.clone();
+        System.arraycopy(start, 0, p, 0, N_PARAMS);   // setup moves use the START values, never a trial value
         pinpoint.update();
         Pose2D pose = pinpoint.getPosition();
         double cx = pose.getX(DistanceUnit.INCH);
@@ -1228,6 +1302,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             double st = Math.abs(-ux * Math.sin(sh) + uy * Math.cos(sh));
             res.axis = a >= st ? 0 : 1;
         }
+        res.length = res.axis == 2 ? Math.abs(Math.toDegrees(turn)) : dist;
+        double passedAt = -1;
         double creepZone = res.axis == 2 ? CREEP_ZONE_DEG : CREEP_ZONE_IN;
 
         double t0 = runtime.milliseconds();
@@ -1260,6 +1336,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             res.overshoot = Math.max(res.overshoot, -primErr);
             double noise = res.axis == 2 ? 0.5 : 0.3;
             int sign = primErr > noise ? 1 : (primErr < -noise ? -1 : 0);
+            if (sign < 0 && passedAt < 0) passedAt = now;
             if (sign != 0) {
                 if (lastSign != 0 && sign != lastSign) res.crossings++;
                 lastSign = sign;
@@ -1333,6 +1410,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         stopDrive();
         double end = runtime.milliseconds();
         res.timeMs = end - t0;
+        countDriving(res.timeMs);
+        if (passedAt >= 0) res.recoveryMs = end - passedAt;
         if (creepStart >= 0) {
             res.creepMs = end - creepStart;
             res.floorFractionInCreep = res.creepMs > 0 ? floorMsInCreep / res.creepMs : 0;
@@ -1648,6 +1727,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     // Saved progress: /sdcard/FIRST/DriveTuner_progress.txt
     // =====================================================================================
     private static final String PROGRESS_FILE = "DriveTuner_progress.txt";
+    private static final String TUNER_VERSION = "fastest-30in-v1";
     private boolean podsDone = false;
     private final boolean[] refinedDone = new boolean[3];
     private int benchmarkCount = 0;
@@ -1701,6 +1781,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             pr.setProperty("speed_per_power_" + i, Double.toString(measuredKv[i]));
             pr.setProperty("refined_" + i, Boolean.toString(refinedDone[i]));
         }
+        pr.setProperty("tuner_version", TUNER_VERSION);
         pr.setProperty("last_step", step);
         pr.setProperty("saved_at", new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date()));
         File file = new File(AppUtil.FIRST_FOLDER, PROGRESS_FILE);
@@ -1728,17 +1809,22 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             return;
         }
         double[] v = currentStaticValues();
-        for (int k = 0; k < N_PARAMS; k++) v[k] = readDouble(pr, PARAM_NAMES[k], v[k]);
+        // Drive values from the older refine logic are ignored (start from the Match4 values in the
+        // code instead); its measurements and pod offsets are still good
+        boolean sameTuner = TUNER_VERSION.equals(pr.getProperty("tuner_version", ""));
+        if (sameTuner) {
+            for (int k = 0; k < N_PARAMS; k++) v[k] = readDouble(pr, PARAM_NAMES[k], v[k]);
+        }
         v[V_POD_X] = readDouble(pr, "X_POD_OFFSET_IN", v[V_POD_X]);
         v[V_POD_Y] = readDouble(pr, "Y_POD_OFFSET_IN", v[V_POD_Y]);
         setStaticValues(v);
         podsDone = Boolean.parseBoolean(pr.getProperty("pods_done", "false"));
-        benchmarkCount = (int) readDouble(pr, "benchmarks", 0);
+        benchmarkCount = sameTuner ? (int) readDouble(pr, "benchmarks", 0) : 0;
         for (int i = 0; i < 3; i++) {
             calcKp[i] = readDouble(pr, "calc_kp_" + i, Double.NaN);
             measuredKs[i] = readDouble(pr, "start_power_" + i, Double.NaN);
             measuredKv[i] = readDouble(pr, "speed_per_power_" + i, Double.NaN);
-            refinedDone[i] = Boolean.parseBoolean(pr.getProperty("refined_" + i, "false"));
+            refinedDone[i] = sameTuner && Boolean.parseBoolean(pr.getProperty("refined_" + i, "false"));
         }
         savedAt = pr.getProperty("saved_at", "");
         lastSavedStep = pr.getProperty("last_step", "");
