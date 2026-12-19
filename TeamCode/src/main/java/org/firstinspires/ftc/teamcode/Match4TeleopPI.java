@@ -226,7 +226,7 @@ public class Match4TeleopPI extends LinearOpMode {
     private static final double MAX_TURN_POWER = 0.4;  // base correction power ceiling, reached by ~14 deg error
     private static final double HEADING_KP = 1.0;      // power per radian of error (10 deg -> 0.15 + 0.17 = 0.32)
     private static final double HEADING_KI = 13.0;     // I build rate, power per (radian * second): ~+0.1 after 0.3 s stuck at 1.5 deg
-    private static final double HEADING_KD = 0.0946;   // power per rad/s of turn speed (DriveTunerV3 yaw, 12-17); not scaled by stick/B
+    private static final double HEADING_KD = 0.12;   // power per rad/s of turn speed (TeleopAimTuner auto tune, 12-18; was 0.0946); not scaled by stick/B
     private static final double HEADING_I_MAX = 0.10;  // the stored I is clipped to +/- this
     private static final double HEADING_I_ZONE_DEGREES = 4.0;    // I only builds when error is inside this
     private static final double HEADING_SETTLE_DEGREES = 1.0;    // inner band: settle here, power 0, I reset
@@ -237,9 +237,12 @@ public class Match4TeleopPI extends LinearOpMode {
     private double lastHeadingErrorSign = 0.0;
     private double lastHeadingTimeSec = -1.0;
     private double lastYaw = 0.0;           // last turn power sent (for telemetry)
+    private boolean pinpointLost = false;    // the last Pinpoint read failed (see pinpointReadOk)
+    private int pinpointDropouts = 0;        // dropouts since INIT (telemetry)
+    private double lastGoodHeading = 0.0;    // radians, used for field-oriented driving during a dropout
     private static final double MAX_TURN_AGGRESSION = 1.5; // pushing the stick to full deflection scales gain/ceiling up to this factor (reaches full motor power)
     private static final double B_AIM_STICK_EQUIVALENT = 0.75; // while B is held, Kp is scaled as if the right stick were pushed this far
-    private static final double B_AIM_MAX_TURN_POWER = 0.80;   // turn power ceiling while B is held (was 0.54). Needs HEADING_KD: without D this much power overshoots
+    private static final double B_AIM_MAX_TURN_POWER = 0.90;   // turn power ceiling while B is held (TeleopAimTuner auto tune, 12-18; was 0.80). Needs HEADING_KD: without D this much power overshoots
 
     @Override
     public void runOpMode() {
@@ -323,6 +326,7 @@ public class Match4TeleopPI extends LinearOpMode {
         }
 
         targetHeading = startPose.getHeading(AngleUnit.RADIANS);
+        lastGoodHeading = targetHeading;
 
         // Initialize goBILDA Pinpoint with starting pose
         initPinpoint(xPodOffsetInches, yPodOffsetInches,
@@ -333,6 +337,7 @@ public class Match4TeleopPI extends LinearOpMode {
         // Display repeating position telemetry during INIT phase until driver presses START
         while (!isStarted() && !isStopRequested()) {
             pinpoint.update();
+            pinpointReadOk(); // counts dropouts for telemetry
 
             // Keep goal heading and distance telemetry accurate during INIT
             Pose2D initPose = pinpoint.getPosition();
@@ -646,6 +651,7 @@ public class Match4TeleopPI extends LinearOpMode {
         Pose2D pose = pinpoint.getPosition();
         telemetry.addData("Pose", "X %.1f  Y %.1f in   heading %.1f deg",
                 pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
+        telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
         telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
@@ -672,13 +678,34 @@ public class Match4TeleopPI extends LinearOpMode {
     }
 
     /**
+     * Call right after pinpoint.update(). False = that read failed (I2C dropout, about 0.1-0.2 s at a time):
+     * the Pinpoint's X, Y, heading and speeds then all read 0 and must not be used.
+     * A good read always has the Pinpoint's own loop time in it (500-1100 us); a failed read has 0.
+     * This still works when the robot really is at 0, 0, 0.
+     */
+    private boolean pinpointReadOk() {
+        boolean ok = pinpoint.getLoopTime() > 0;
+        if (!ok && !pinpointLost) pinpointDropouts++;
+        pinpointLost = !ok;
+        return ok;
+    }
+
+    /**
      * Handles field-oriented driving calculations and updates chassis motor powers.
      */
     private void driveFieldOriented() {
         // Update Pinpoint odometer & IMU readings
         pinpoint.update();
+        if (!pinpointReadOk()) {
+            // Heading unknown: keep driving with the last good heading, but don't turn. Everything below
+            // (aim target, distance, heading hold, LED aim) keeps its last values until the next good read.
+            lastYaw = 0;
+            driveField(lastGoodHeading, 0);
+            return;
+        }
         Pose2D pose = pinpoint.getPosition();
         double robotHeading = pose.getHeading(AngleUnit.RADIANS);
+        lastGoodHeading = robotHeading;
 
         // Read the Limelight every loop (B held or not): gives this loop's aim and distance when the
         // reading is good, and keeps the Pinpoint X/Y offset up to date
@@ -691,14 +718,6 @@ public class Match4TeleopPI extends LinearOpMode {
         // (also sets targetDistanceInches: the shooter distance is always the corrected Pinpoint distance -
         // smooth, no camera delay while driving, and no jump when tags come and go)
         goalHeading = calculateHeadingForLauncherAim(pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), robotHeading);
-
-        // Left stick field-oriented requests
-        double fieldForward = -gamepad1.left_stick_y; // +1 = Move in +X field direction (away from driver)
-        double fieldLeft = -gamepad1.left_stick_x;    // +1 = Move in +Y field direction (to driver's left)
-
-        // Convert field movement (+X, +Y) to robot-relative frame (axial, strafe)
-        double robotAxial = fieldForward * Math.cos(robotHeading) + fieldLeft * Math.sin(robotHeading);
-        double robotStrafeLeft = -fieldForward * Math.sin(robotHeading) + fieldLeft * Math.cos(robotHeading);
 
         // Right stick sets absolute target heading (UP = 0 rad, LEFT = +PI/2, DOWN = PI, RIGHT = -PI/2)
         double rightStickX = gamepad1.right_stick_x;
@@ -800,6 +819,21 @@ public class Match4TeleopPI extends LinearOpMode {
             if (rightStickMag > 0.2) bAimSettled = false;  // driver turned by hand: no longer the B aim
             ledAimReady = bAimSettled && headingSettled;
         }
+
+        driveField(robotHeading, yaw);
+    }
+
+    /**
+     * Sends the drive motor powers: the left stick (field-oriented) plus the given turn power (+ = left).
+     */
+    private void driveField(double robotHeading, double yaw) {
+        // Left stick field-oriented requests
+        double fieldForward = -gamepad1.left_stick_y; // +1 = Move in +X field direction (away from driver)
+        double fieldLeft = -gamepad1.left_stick_x;    // +1 = Move in +Y field direction (to driver's left)
+
+        // Convert field movement (+X, +Y) to robot-relative frame (axial, strafe)
+        double robotAxial = fieldForward * Math.cos(robotHeading) + fieldLeft * Math.sin(robotHeading);
+        double robotStrafeLeft = -fieldForward * Math.sin(robotHeading) + fieldLeft * Math.cos(robotHeading);
 
         // Combine joystick requests for Mecanum wheel powers
         double frontLeftPower = robotAxial - robotStrafeLeft - yaw;

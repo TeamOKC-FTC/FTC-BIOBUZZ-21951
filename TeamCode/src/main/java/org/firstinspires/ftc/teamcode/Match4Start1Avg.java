@@ -317,6 +317,10 @@ public class Match4Start1Avg extends LinearOpMode {
     private double moveStartTimeMs;
     private double settleStartTimeMs = -1;
 
+    // Pinpoint dropout guard
+    private boolean pinpointLost = false;    // the last Pinpoint read failed (see pinpointReadOk)
+    private int pinpointDropouts = 0;        // dropouts since INIT (telemetry)
+
     // Autonomous sequencer state.
     private int autoStep = 0;
     private double stepStartTimeMs = -1;
@@ -380,6 +384,7 @@ public class Match4Start1Avg extends LinearOpMode {
         // Display repeating position telemetry during INIT phase until driver presses START
         while (!isStarted() && !isStopRequested()) {
             pinpoint.update();
+            pinpointReadOk(); // counts dropouts for telemetry
             updateTargetDistance(); // keep distance telemetry accurate during INIT
 
             // Keep the last alliance color seen, so a missed frame doesn't reset it.
@@ -412,6 +417,14 @@ public class Match4Start1Avg extends LinearOpMode {
         // Run the autonomous sequence until it completes or the match period ends
         while (opModeIsActive()) {
             pinpoint.update();
+            if (!pinpointReadOk()) {
+                // Position unknown: stop the drive and skip this loop (the step continues on the next good
+                // read). The end pose for TeleOp is not saved either, so it stays the last good one.
+                stopAllDriveMotors(false);
+                stallSlowSinceMs = -1; // being stopped here is not a stall against the flower
+                updateTelemetry("PINPOINT DROPOUT - drive stopped");
+                continue;
+            }
             updateShooterRpmFilter();
             updateShooterSpeed(); // shooter RPM follows distance to goal every loop
             rpmReady = RPM_OK();  // check every loop so the RPM dwell is already met when we reach the shoot position
@@ -428,8 +441,23 @@ public class Match4Start1Avg extends LinearOpMode {
         if (!isStopRequested()) {
             sleep(500); // Wait for robot to physically settle after braking
             pinpoint.update();
-            saveEndPoseToStorage();
+            if (pinpointReadOk()) {
+                saveEndPoseToStorage();
+            }
         }
+    }
+
+    /**
+     * Call right after pinpoint.update(). False = that read failed (I2C dropout, about 0.1-0.2 s at a time):
+     * the Pinpoint's X, Y, heading and speeds then all read 0 and must not be used.
+     * A good read always has the Pinpoint's own loop time in it (500-1100 us); a failed read has 0.
+     * This still works when the robot really is at 0, 0, 0.
+     */
+    private boolean pinpointReadOk() {
+        boolean ok = pinpoint.getLoopTime() > 0;
+        if (!ok && !pinpointLost) pinpointDropouts++;
+        pinpointLost = !ok;
+        return ok;
     }
 
     /**
@@ -534,6 +562,7 @@ public class Match4Start1Avg extends LinearOpMode {
         telemetry.addData("Y (in)", pose.getY(DistanceUnit.INCH));
         telemetry.addData("Heading (deg)", pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Target Distance (in)", "%.1f", targetDistanceInches);
+        telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         telemetry.addData("Auto Step", autoStep);
         telemetry.addData("Match time (s)", "%.1f", runtime.seconds());
         telemetry.addData("Flower drive-in", stallDriveResult);
