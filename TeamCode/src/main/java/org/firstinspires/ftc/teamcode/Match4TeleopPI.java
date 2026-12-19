@@ -40,7 +40,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *
  * PINPOINT RESEED: gamepad1 BACK. First put the intake flat against the alliance wall (X = -72 side)
  *   with the left front wheel touching the Flower 2 base, and stop. One long rumble = reseeded;
- *   three short = ignored (robot moving or Pinpoint lost). See RESEED_X_INCHES.
+ *   three short = not reseeded (robot moving, Pinpoint lost, or it didn't take). See RESEED_X_INCHES.
  *
  * FLOWER BAR (V3 robot, servo "flowerBar"):
  *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
@@ -215,6 +215,7 @@ public class Match4TeleopPI extends LinearOpMode {
     private static final double RESEED_Y_INCHES = -24.0 + 3.0 + 9.0;   // -12: flower center + half the 6 in. base + half the robot width
     private static final double RESEED_HEADING_DEGREES = 180.0;        // facing the wall
     private static final double RESEED_MAX_SPEED_IN_PER_SEC = 3.0;     // moving faster than this = press ignored
+    private static final long   RESEED_WAIT_MS = 250;                   // drive stopped this long so the Pinpoint takes the new position
     private String reseedStatus = "not used";                          // telemetry
 
     private double llOffsetX = 0.0;          // inches, added to the Pinpoint launcher exit position
@@ -711,7 +712,8 @@ public class Match4TeleopPI extends LinearOpMode {
     }
 
     /**
-     * Sets the Pinpoint to the known Flower 2 wall position (RESEED_...). Ignored if the robot is moving or the
+     * Sets the Pinpoint to the known Flower 2 wall position (RESEED_...), waits RESEED_WAIT_MS with the drive
+     * stopped for it to take effect, then reads it back to check. Ignored if the robot is moving or the
      * last Pinpoint read failed. Also clears the Limelight X/Y offset (it was correcting the old position; the
      * next good tag reading starts it again) and holds the new heading so the robot doesn't turn.
      */
@@ -723,8 +725,26 @@ public class Match4TeleopPI extends LinearOpMode {
             return;
         }
         Pose2D old = pinpoint.getPosition();
+        frontLeftDrive.setPower(0);   // hold still (BRAKE) until the new position is in
+        frontRightDrive.setPower(0);
+        backLeftDrive.setPower(0);
+        backRightDrive.setPower(0);
         pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, RESEED_X_INCHES, RESEED_Y_INCHES,
                 AngleUnit.DEGREES, RESEED_HEADING_DEGREES));
+        sleep(RESEED_WAIT_MS);
+
+        // Read it back: did the Pinpoint take it?
+        pinpoint.update();
+        boolean readOk = pinpointReadOk();
+        Pose2D now = pinpoint.getPosition();
+        if (!readOk
+                || Math.hypot(now.getX(DistanceUnit.INCH) - RESEED_X_INCHES, now.getY(DistanceUnit.INCH) - RESEED_Y_INCHES) > 1.0
+                || Math.abs(AngleUnit.normalizeDegrees(now.getHeading(AngleUnit.DEGREES) - RESEED_HEADING_DEGREES)) > 2.0) {
+            reseedStatus = "FAILED - press again";
+            if (readOk) targetHeading = now.getHeading(AngleUnit.RADIANS);   // don't turn
+            gamepad1.rumbleBlips(3);
+            return;
+        }
 
         targetHeading = Math.toRadians(RESEED_HEADING_DEGREES);
         lastGoodHeading = targetHeading;
