@@ -38,6 +38,10 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * NECTAR RAMP GATE (NectarRampGate): opens the nectar hopper gate only for nectar seen by the
  *   wall color sensor; gamepad2 X toggles the gate by hand.
  *
+ * PINPOINT RESEED: gamepad1 BACK. First put the intake flat against the alliance wall (X = -72 side)
+ *   with the left front wheel touching the Flower 2 base, and stop. One long rumble = reseeded;
+ *   three short = ignored (robot moving or Pinpoint lost). See RESEED_X_INCHES.
+ *
  * FLOWER BAR (V3 robot, servo "flowerBar"):
  *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
  *   - Starts STOWED. The driver manages it. The intake can run with the bar STOWED.
@@ -152,6 +156,7 @@ public class Match4TeleopPI extends LinearOpMode {
     private final int BTN_X = 7;
     private final int BTN_B = 8;
     private final int BTN_G2_RIGHT_BUMPER = 10;
+    private final int BTN_G1_BACK = 9;
 
     // =========================================================================================
     // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
@@ -203,6 +208,15 @@ public class Match4TeleopPI extends LinearOpMode {
     private static final double LL_OFFSET_SMOOTHING = 0.10;           // each good reading moves the offset this fraction toward the new value
     private static final double LL_OFFSET_MAX_INCHES = 12.0;          // a reading farther than this from the Pinpoint is ignored (bad frame or wrong hive)
     private static final double LL_OFFSET_MAX_SPEED_IN_PER_SEC = 6.0; // no offset update while driving faster than this (camera delay)
+    // Pinpoint reseed (gamepad1 BACK): robot center with the intake flat on the Flower 2 wall and the left
+    //   front wheel touching the Flower 2 base. Same contact as Start 3 at Flower 1 (Match3Start3FlowerAutoV3).
+    //   The same numbers work for both alliances, like the autos.
+    private static final double RESEED_X_INCHES = -71.0 + 9.0;         // -62: wall + half the robot length
+    private static final double RESEED_Y_INCHES = -24.0 + 3.0 + 9.0;   // -12: flower center + half the 6 in. base + half the robot width
+    private static final double RESEED_HEADING_DEGREES = 180.0;        // facing the wall
+    private static final double RESEED_MAX_SPEED_IN_PER_SEC = 3.0;     // moving faster than this = press ignored
+    private String reseedStatus = "not used";                          // telemetry
+
     private double llOffsetX = 0.0;          // inches, added to the Pinpoint launcher exit position
     private double llOffsetY = 0.0;
     private int llOffsetUpdates = 0;         // good readings used for the offset (telemetry)
@@ -444,6 +458,11 @@ public class Match4TeleopPI extends LinearOpMode {
                 nectarVelocitySent = nectarTarget;
             }
 
+            // Pinpoint reseed against the wall and Flower 2 base
+            if (isPressed(gamepad1.back, BTN_G1_BACK)) {
+                reseedPinpoint();
+            }
+
             // Flippers toggle
             if (isPressed(gamepad1.right_bumper, BTN_RIGHT_BUMPER)) {
                 if (flipperrightstowed) {
@@ -652,6 +671,7 @@ public class Match4TeleopPI extends LinearOpMode {
         telemetry.addData("Pose", "X %.1f  Y %.1f in   heading %.1f deg",
                 pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
+        telemetry.addData("Reseed", reseedStatus);
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
         telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
@@ -688,6 +708,38 @@ public class Match4TeleopPI extends LinearOpMode {
         if (!ok && !pinpointLost) pinpointDropouts++;
         pinpointLost = !ok;
         return ok;
+    }
+
+    /**
+     * Sets the Pinpoint to the known Flower 2 wall position (RESEED_...). Ignored if the robot is moving or the
+     * last Pinpoint read failed. Also clears the Limelight X/Y offset (it was correcting the old position; the
+     * next good tag reading starts it again) and holds the new heading so the robot doesn't turn.
+     */
+    private void reseedPinpoint() {
+        double speedInPerSec = Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH));
+        if (pinpointLost || speedInPerSec > RESEED_MAX_SPEED_IN_PER_SEC) {
+            reseedStatus = pinpointLost ? "IGNORED - Pinpoint lost" : "IGNORED - robot moving";
+            gamepad1.rumbleBlips(3);
+            return;
+        }
+        Pose2D old = pinpoint.getPosition();
+        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, RESEED_X_INCHES, RESEED_Y_INCHES,
+                AngleUnit.DEGREES, RESEED_HEADING_DEGREES));
+
+        targetHeading = Math.toRadians(RESEED_HEADING_DEGREES);
+        lastGoodHeading = targetHeading;
+        headingSettled = true;
+        headingI = 0;
+        lastHeadingErrorSign = 0;
+        bAimSettled = false;
+        llOffsetX = 0;
+        llOffsetY = 0;
+        llOffsetUpdates = 0;
+
+        reseedStatus = String.format(java.util.Locale.US, "DONE - was off X %.1f  Y %.1f in  %.1f deg",
+                old.getX(DistanceUnit.INCH) - RESEED_X_INCHES, old.getY(DistanceUnit.INCH) - RESEED_Y_INCHES,
+                AngleUnit.normalizeDegrees(old.getHeading(AngleUnit.DEGREES) - RESEED_HEADING_DEGREES));
+        gamepad1.rumble(500);
     }
 
     /**
