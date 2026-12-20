@@ -21,7 +21,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * Match4Start1Weak  (Driver Hub: Match4Start1Weak)
  * -----------------------------------------------------------------------------
  * Match 4 Autonomous OpMode: starts at S1. Built from Match3Start1Flower2AutoV3 (same shot,
- * Flower 2 pickup, SH2 hive check, SH3 shot and park techniques). Point names match
+ * Flower 2 pickup, SH2 hive check, shot and park techniques). Point names match
  * 26-27 Season\Match4_Auto_Positions_Red.pptx.
  *   1. Shoot at SH1 (= S1, no move first).
  *   2. F2A -> Flower 2 pickup, then straight toward SH2.
@@ -35,6 +35,10 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *          10. P2P (pass-through) -> V1 (pass-through, clears the hive corner)
  *          11. SHF1 (bar and flippers stowed, intake off): hive check, shoot, then 5 and 6.
  *              Hive not up there either: no shot, F1A (pass-through) -> park.
+ * Changed 2026-12-19 (not robot tested yet):
+ *   - Hive-down path: W3 and SH3 removed, they cost time. It now shoots at SHF1, then also gathers from Flower 1.
+ *   - After the Flower 1 gather, the match clock decides the last shot: LAST_SHOT_LATEST_SEC (23 s, an estimate)
+ *     leaves about 6.5 s to back out, check the hive, shoot and park. Later than that: park with the pollen.
  * INIT menu (gamepad1): dpad UP = park P3, dpad DOWN = park P2. Default P3. Shown in telemetry.
  * Status LED ("statusLED", optional): solid alliance color (RED, BLUE, or GREEN for NONE),
  *   same as Match4Teleop before PLAY. Stays on that color for the whole auto.
@@ -1420,7 +1424,7 @@ public class Match4Start1Weak extends LinearOpMode {
 
             // ---- Hive down at SH2 (or no alliance): 10. P2P -> V1, 11. SHF1 check and shot, then 5 (F1A, gather, shoot, park) ----
             case 30:
-                // P2P pass-through, arriving facing -90 (same as Match3). Shooter stays on for the SH3 shot.
+                // P2P pass-through, arriving facing -90 (same as Match3). Shooter stays on for the SHF1 shot.
                 if (moveToWaypoint(p2pHeadingDegrees, p2pXInches, p2pYInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }

@@ -24,13 +24,16 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * (built from Match3 V3 techniques). Point names match 26-27 Season\Match4_Auto_Positions_Red.pptx.
  *   1. Shoot at SH1 (= S1, no move first).
  *   2. F2A -> Flower 2 pickup, then straight to V1 (pass-through, clears the hive corner).
- *   4. W3 (pass-through).
- *   10. Hive check at W3.
- *      - Hive up (or no alliance seen at INIT): shoot at SH3, then
- *          11. W3 (pass-through) -> F1A -> Flower 1 pickup
- *          12. 2 in. back, aim, hive check, shoot from Flower 1 (no shot if the hive is down)
- *          Then park at the spot picked in the INIT menu (P2 or P3).
- *      - Hive down: 13. W3 (pass-through) -> F1A (pass-through) -> park.
+ *   3. SHF1 (full stop; bar and flippers stowed, intake off): hive check.
+ *      - Hive up (or no alliance seen at INIT): shoot the Flower 2 pollen, then
+ *          4. Back up to F1A -> Flower 1 pickup, then 2 in. back, aim, hive check, shoot (no shot if the hive is down).
+ *             Gather done after LAST_SHOT_LATEST_SEC (match clock): no shot, park with the pollen.
+ *          5. Park at the spot picked in the INIT menu (P2 or P3).
+ *      - Hive down: no shot, F1A (pass-through) -> park.
+ * Changed 2026-12-19 (not robot tested yet):
+ *   - W3 and SH3 removed, they cost time. The Flower 2 pollen is now checked and shot at SHF1, right next to Flower 1.
+ *   - After the Flower 1 gather, the match clock decides the last shot: LAST_SHOT_LATEST_SEC (23 s, an estimate)
+ *     leaves about 6.5 s to back out, check the hive, shoot and park. Later than that: park with the pollen.
  * INIT menu (gamepad1): dpad UP = park P3, dpad DOWN = park P2. Default P3. Shown in telemetry.
  * Status LED ("statusLED", optional): solid alliance color (RED, BLUE, or GREEN for NONE),
  *   same as Match4Teleop before PLAY. Stays on that color for the whole auto.
@@ -74,7 +77,7 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
     private int pollenShooterSpeed = 2366 * 28 / 60; // RPM converted to ticks/sec (recomputed every loop from distance)
     private boolean shooterOn = false; // when true, the shooter velocity is updated every loop from distance
-    private boolean hiveDown = false;  // true = hive down (or no alliance seen): skip the SH2 shot, shoot from SH3
+    private boolean hiveDown = false;  // true = hive was down at a hive check (SHF1): no shot there, park
     private double targetDistanceInches = 0.0; // distance from launcher exit to nearest hive opening (inches)
 
     // Launcher exit offset from robot center (same as Match4Teleop)
@@ -1161,6 +1164,9 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
         cameraReadings++;
     }
 
+    // Match clock limit, this auto only (seconds since PLAY, same as "Match time" in telemetry). Estimate: set from measured runs.
+    private static final double LAST_SHOT_LATEST_SEC = 23.0; // Flower 1 gather done by this: back-out, hive check, shot and park (~6.5 s) still fit, otherwise park with the pollen
+
     // Park step number (every path ends here)
     private static final int STEP_PARK = 40;
 
@@ -1251,69 +1257,56 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
                 }
                 break;
 
-            // ---- 4. V1 -> W3 ----
+            // ---- 3. V1 -> SHF1: hive check and shot ----
             case 9:
                 // V1 pass-through: keeps clear of the hive corner. Turns to face the back wall on the way.
                 if (moveToWaypoint(v1HeadingDegrees, v1XInches, v1YInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
                         || elapsedInStep >= 7000.0) {
-                    jumpToStep(11);   // straight to W3: F1A isn't needed after V1
+                    advanceStep();
                 }
                 break;
 
-            case 11:
-                // W3 pass-through. No alliance detected: the hive can't be checked - assume up and shoot.
-                if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
-                        || elapsedInStep >= 5000.0) {
+            case 10:
+                // SHF1, full stop. Bar and flippers stay STOWED, intake off: this stop is only for the shot.
+                if (moveToWaypoint(flower1ShootHeadingDegrees, shf1XInches, shf1YInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)
+                        || elapsedInStep >= 8000.0) {
+                    if (elapsedInStep >= 8000.0) stopAllDriveMotors(false);
                     hiveTagsSeenSinceMs = -1;
                     if (allianceColor.equals("NONE")) {
-                        jumpToStep(13);
+                        jumpToStep(12);   // the hive can't be checked - assume up and shoot
                     } else {
                         advanceStep();
                     }
                 }
                 break;
 
-            // ---- 10. Hive check at W3 ----
-            case 12:
-                // Our tags seen -> hive up, shoot at SH3. Not seen in time -> hive down: F1A, then park.
+            case 11:
+                // Hive check: our tags seen -> shoot. Not seen in time -> no shot, and the robot is still full: park.
                 if (hiveRiseDetected()) {
                     advanceStep();
                 } else if (elapsedInStep >= HIVE_CHECK_WAIT_MS) {
                     hiveDown = true;
-                    jumpToStep(26);
+                    shooterOn = false;
+                    jumpToStep(13);
                 }
                 break;
 
-            // ---- Hive up: shoot at SH3 ----
-            case 13:
-                // SH3 (same as Match3Start1Flower2AutoV3 Start 3 shoot point)
-                if (moveToWaypoint(sh3HeadingDegrees, sh3XInches, sh3YInches, 2000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
-                    stopAllDriveMotors(false);
-                    advanceStep();
-                }
-                break;
-
-            case 14:
-                // Shoot at SH3 (shooter has been on since step 9)
+            case 12:
+                // Shoot the Flower 2 pollen (shooter has been on since step 8), then back up to F1A for the normal gather
                 if (runCameraShot(nowMs, SHOOT_MAX_RPM_WAIT_MS)) {
-                    advanceStep();
+                    jumpToStep(16);
                 }
                 break;
 
-            // ---- 11. W3 -> F1A -> Flower 1 pickup, 12. shoot from Flower 1, park ----
-            case 15:
-                // Back out through W3 (pass-through)
-                if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
-                    advanceStep();
+            case 13:
+                // Hive not up at SHF1: F1A pass-through (clear of the flower), then park
+                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
+                        || elapsedInStep >= 5000.0) {
+                    jumpToStep(STEP_PARK);
                 }
                 break;
 
+            // ---- 4. Flower 1 pickup, shot from Flower 1, park ----
             case 16:
                 // F1A: precise full stop, so the drive into the flower is straight in. Bar stays STOWED.
                 if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
@@ -1351,7 +1344,16 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
             case 20:
                 shooterOn = true; // ready for the shot from Flower 1
                 if (cycleFlowerBar(elapsedInStep)) {
-                    advanceStep();
+                    // Time left for the last shot and the park? Otherwise straight to the park with the pollen.
+                    if (runtime.seconds() <= LAST_SHOT_LATEST_SEC) {
+                        advanceStep();
+                    } else {
+                        shooterOn = false;
+                        rightFlipper.setPosition(flipperRightStowedPosition);
+                        leftFlipper.setPosition(flipperLeftStowedPosition);
+                        aimHeadingDegrees = flower1HeadingDegrees; // not turned to the shot heading: back straight out at 90
+                        jumpToStep(25);
+                    }
                 }
                 break;
 
@@ -1406,27 +1408,6 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
                     intake.setPower(0.0);
                     flowerBar.setPosition(flowerBarStowedPosition);
                     flowerExitActive = false;
-                    jumpToStep(STEP_PARK);
-                }
-                break;
-
-            // ---- 13. Hive down at W3: W3 -> F1A -> park ----
-            case 26:
-                // W3 pass-through
-                if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
-                    advanceStep();
-                }
-                break;
-
-            case 27:
-                // F1A pass-through, then park
-                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    jumpToStep(STEP_PARK);
-                }
-                if (elapsedInStep >= 5000.0) {
                     jumpToStep(STEP_PARK);
                 }
                 break;
