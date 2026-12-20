@@ -12,8 +12,8 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  *   1. Shoot at SH1 (= S1, no move first).
  *   2. Garden first, before the first hive tip drops nectar and more pollen in it:
  *      flippers out, GA, intake on, drive into the garden until stalled (flower bar stays STOWED).
- *   3. Wait 3 s in the garden with the intake on -> flippers in -> intake off -> pollen launcher on,
- *      back out to GA (pass-through).
+ *   3. Wait 3 s in the garden with the intake on -> flippers in -> pollen launcher on,
+ *      back out to GA (pass-through). Intake stays on until SH2.
  *   4. SH2 = HC2: wait until HIVE_WAIT_UNTIL_SEC (match clock) for our hive to be up (shooter spinning).
  *      - Hive up (or no alliance seen at INIT, once the wait is over): shoot at SH2, then
  *          5. F2A -> Flower 2 pickup (skipped, straight to 10, only past FLOWER2_LATEST_START_SEC).
@@ -97,7 +97,7 @@ public class Match4Start1Strong extends Match4AutoBase {
                 }
                 break;
 
-            // ---- 3. Wait 3 s in the garden -> flippers in -> intake off -> launcher on, back out to GA ----
+            // ---- 3. Wait 3 s in the garden -> flippers in -> launcher on, back out to GA (intake stays on until SH2) ----
             case 5:
                 if (elapsedInStep >= 3000.0) {
                     advanceStep();
@@ -107,28 +107,27 @@ public class Match4Start1Strong extends Match4AutoBase {
             case 6:
                 rightFlipper.setPosition(flipperRightStowedPosition);
                 leftFlipper.setPosition(flipperLeftStowedPosition);
-                intake.setPower(0.0);
                 shooterOn = true;
                 advanceStep();
                 break;
 
             case 7:
-                // Back out to GA (pass-through) before turning toward SH2, so the robot's corner doesn't swing into the wall
-                if (moveToWaypoint(gardenHeadingDegrees, gaXInches, gaYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
+                // Back out to GA (pass-through) before turning toward SH2, so the robot's corner doesn't swing into the wall.
+                // Intake stays on until SH2.
+                if (moveToWaypoint(gardenHeadingDegrees, gaXInches, gaYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
+                        || elapsedInStep >= 5000.0) {
                     advanceStep();
                 }
                 break;
 
             // ---- 4. SH2 = HC2: wait for the hive to be up, shoot ----
             case 8:
-                // SH2 with the shooter spinning
+                // SH2 with the shooter spinning. Intake (on since the garden) off once there.
                 shooterOn = true;
                 if (moveToWaypoint(sh2HeadingDegrees, sh2XInches, sh2YInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)
                         || elapsedInStep >= 8000.0) {
                     if (elapsedInStep >= 8000.0) stopAllDriveMotors(false);
+                    intake.setPower(0.0);
                     hiveTagsSeenSinceMs = -1;
                     advanceStep();
                 }

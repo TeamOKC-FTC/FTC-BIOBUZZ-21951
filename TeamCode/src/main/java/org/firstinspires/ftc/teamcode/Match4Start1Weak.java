@@ -15,7 +15,7 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  *   3. SH2 = HC2: check the hive.
  *      - Hive up:   shoot at SH2, then
  *          4. P2P (pass-through) -> V1 (pass-through, clears the hive corner)
- *          5. F1A -> Flower 1 pickup, then 2 in. back, aim, hive check, shoot (no shot if the hive is down)
+ *          5. F1A -> Flower 1 pickup, then 1 in. back, aim, hive check, shoot (no shot if the hive is down)
  *             Gather done after LAST_SHOT_LATEST_SEC (match clock): no shot, park with the pollen.
  *          6. Park at the spot picked in the INIT menu (P2 or P3).
  *      - Hive down (or no alliance seen at INIT): no shot at SH2, then
@@ -245,7 +245,7 @@ public class Match4Start1Weak extends Match4AutoBase {
                 break;
 
             case 19:
-                // Stow both flippers and stop 2 in. back from the flower. Bar stays down (it can't be raised until
+                // Stow both flippers and stop 1 in. back from the flower. Bar stays down (it can't be raised until
                 // ~6 in. out). Intake stays on.
                 rightFlipper.setPosition(flipperRightStowedPosition);
                 leftFlipper.setPosition(flipperLeftStowedPosition);

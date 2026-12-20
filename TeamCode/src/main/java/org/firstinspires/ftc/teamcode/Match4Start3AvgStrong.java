@@ -16,7 +16,7 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  *      (shooter spinning the whole time). Hive never up -> step 5.
  *   2. Shoot at SH3 -> W3 (pass-through).
  *   3. F1A -> Flower 1 pickup.
- *   4. 2 in. back, aim, hive check, shoot from Flower 1 (no shot if the hive is down), then park.
+ *   4. 1 in. back, aim, hive check, shoot from Flower 1 (no shot if the hive is down), then park.
  *   5. Hive never up in step 1: W3 (pass-through) -> F1A (pass-through) -> park at the spot picked in the INIT menu (P2 or P3).
  * No alliance seen at INIT: the hive can't be checked - assume up and shoot once the 10 s wait is over.
  * This file has only the start point, clock limits and steps. Positions and functions: Match4AutoBase.
@@ -149,7 +149,7 @@ public class Match4Start3AvgStrong extends Match4AutoBase {
                 break;
 
             case 10:
-                // Stow both flippers and stop 2 in. back from the flower. Bar stays down (it can't be raised until
+                // Stow both flippers and stop 1 in. back from the flower. Bar stays down (it can't be raised until
                 // ~6 in. out). Intake stays on.
                 rightFlipper.setPosition(flipperRightStowedPosition);
                 leftFlipper.setPosition(flipperLeftStowedPosition);

@@ -94,22 +94,23 @@ public abstract class Match4AutoBase extends Match4Common {
     // Flower approach points are this far short of the flower entry (the drive-in goes the rest of the way)
     protected static final double FLOWER_APPROACH_OFFSET_INCHES = 14.0;
 
-    // Flower 2 entry (no step drives here: F2A is offset from it). Robot center 2 in. right of the flower center.
+    // Flower 2 entry (no step drives here: F2A is offset from it). Robot center 3 in. right of the flower center
+    // (both flowers; was 2 in., 12-20: pollen sometimes missed the right end of the flower bar).
     protected static final double flower2XInches = -60.0-2.0;                // -62
-    protected static final double flower2YInches = -24.0+1.5;                // -22.5
+    protected static final double flower2YInches = -24.0+2.5;                // -21.5 (was -22.5, 12-20)
     protected static final double flower2HeadingDegrees = 180.0;
     // F2A: Flower 2 approach and back-out
     protected static final double f2aXInches = flower2XInches + FLOWER_APPROACH_OFFSET_INCHES;   // -48
-    protected static final double f2aYInches = flower2YInches;                                   // -22.5
+    protected static final double f2aYInches = flower2YInches;                                   // -21.5
 
     // SH2 = HC2: Start 2 shoot position + hive check (same as Match3Start2FlowerAutonomousV3)
     protected static final double sh2XInches = (-18.5-1.0-9.0) - 1.0;        // -29.5
     protected static final double sh2YInches = (-71.0+9.0) + 2.0;            // -60.0
     protected static final double sh2HeadingDegrees = -90.0 - 20.0;          // -110
 
-    // P2P: Park 2 pass-through (same spot as F2A), arriving facing -90 (as Match3)
+    // P2P: Park 2 pass-through (1 in. from F2A, did not move with the flowers 12-20), arriving facing -90 (as Match3)
     protected static final double p2pXInches = f2aXInches;                   // -48
-    protected static final double p2pYInches = f2aYInches;                   // -22.5
+    protected static final double p2pYInches = -24.0+1.5;                    // -22.5
     protected static final double p2pHeadingDegrees = -90.0;
 
     // V1: pass-through point on the way from the Flower 2 side to F1A. Keeps the robot clear of the hive corner
@@ -119,15 +120,15 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double v1HeadingDegrees = 90.0;
 
     // Flower 1 entry (no step drives here: F1A is offset from it)
-    protected static final double flower1XInches = -24.0+1.5;                // -22.5
+    protected static final double flower1XInches = -24.0+2.5;                // -21.5 (was -22.5, 12-20)
     protected static final double flower1YInches = 59.0+2.0;                 // 61
     protected static final double flower1HeadingDegrees = 90.0;
-    protected static final double flower1ShootHeadingDegrees = 105.0;        // aim for the shot from Flower 1 (calculated, tune on the field)
-    // SHF1: same spot as the shot after the Flower 1 gather (2 in. back), for driving there with the bar stowed
-    protected static final double shf1XInches = flower1XInches;              // -22.5
-    protected static final double shf1YInches = 52.5;                        // robot center is ~54.75 in the flower, minus the back-outs
+    protected static final double flower1ShootHeadingDegrees = 103.5;        // (was 105.0 for X -22.5, 12-20) aim for the shot from Flower 1 (calculated, tune on the field)
+    // SHF1: same spot as the shot after the Flower 1 gather (1 in. back), for driving there with the bar stowed
+    protected static final double shf1XInches = flower1XInches;              // -21.5
+    protected static final double shf1YInches = 53.5;                        // (was 52.5, 12-20) robot center is ~54.75 in the flower, minus the back-outs
     // F1A: Flower 1 approach and back-out
-    protected static final double f1aXInches = flower1XInches;                                   // -22.5
+    protected static final double f1aXInches = flower1XInches;                                   // -21.5
     protected static final double f1aYInches = flower1YInches - FLOWER_APPROACH_OFFSET_INCHES;   // 47
 
     // W3: Start 3 off-wall / approach to SH3 (pass-through)
@@ -158,7 +159,7 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double p2YInches =  24.0+4.0-9.0;                 // 19
     protected static final double p2HeadingDegrees = -90.0;
     protected static final double p3XInches = -71.0+4.5+9.0;                 // -57.5
-    protected static final double p3YInches =  44.0+9.0;                     // 53
+    protected static final double p3YInches =  44.0+9.0-1.5;                 // 51.5 (was 53, 12-20)
     protected static final double p3HeadingDegrees = 90.0;
     // ===================================== end FIELD POSITIONS ===============================
 
@@ -180,7 +181,7 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double FLOWER_BACKOFF_POWER = 0.20;      // just above the 0.17 static-friction floor
     protected static final double FLOWER_BACKOFF_TIMEOUT_MS = 250;  // give up after this long even if not 0.25 in. yet
     // Shooting from Flower 1: stop this far back from the bar-cycling position, then turn in place and shoot
-    protected static final double FLOWER_SHOT_BACKOFF_INCHES = 2.0;   // room for the lowered bar to swing to the shot heading
+    protected static final double FLOWER_SHOT_BACKOFF_INCHES = 1.0;   // room for the lowered bar to swing to the shot heading (was 2.0, 12-20 auto testing)
     protected static final double FLOWER_SHOT_BACKOFF_TIMEOUT_MS = 1000;
     protected static final double AIM_TURN_TIMEOUT_MS = 2000;
     private boolean aimTurnActive = false;
@@ -231,7 +232,7 @@ public abstract class Match4AutoBase extends Match4Common {
     private double backoffStartYInches;
     private double backoffStartTimeMs;
 
-    // Waypoint gains from DriveTunerV3, 12-17. Each axis: power = KP x error - KD x speed (D brakes
+    // Waypoint gains from DriveTunerV3 (forward/strafe 12-20, heading 12-17). Each axis: power = KP x error - KD x speed (D brakes
     // before the target so the high KP / MAX values don't overshoot).
     // Heading correction tuning
     private static final double MIN_TURN_POWER = 0.159; // minimum power to overcome drivetrain static friction (was 0.17)
@@ -239,9 +240,9 @@ public abstract class Match4AutoBase extends Match4Common {
     private static final double HEADING_KP = 1.794;    // power per radian of error (was 1.43)
     private static final double HEADING_KD = 0.0946;   // power per rad/s of turn speed
 
-    // Axial (forward/back) control tuning for moveToWaypoint (DriveTunerV3, 12-17).
-    private static final double AXIAL_KP = 0.027;          // power per inch of forward/back error
-    private static final double AXIAL_KD = 0.0032;         // power per in/s of forward/back speed
+    // Axial (forward/back) control tuning for moveToWaypoint full stops (DriveTunerV3, 12-20).
+    private static final double AXIAL_KP = 0.1609;         // power per inch of forward/back error (was 0.027)
+    private static final double AXIAL_KD = 0.0241;         // power per in/s of forward/back speed (was 0.0032)
     private static final double AXIAL_MIN_POWER = 0.155;   // floor so the last few inches don't crawl (was 0.15)
     private static final double AXIAL_MAX_POWER = 1.0;     // power ceiling (Match4: was 0.6)
 
@@ -265,18 +266,23 @@ public abstract class Match4AutoBase extends Match4Common {
     private double stallDetectedAtMs = -1;
     private String stallDriveResult = "-";                     // telemetry: how the last drive-in ended
 
-    // Strafe (left/right) control tuning for moveToWaypoint (DriveTunerV3, 12-17).
-    private static final double STRAFE_KP = 0.0691;        // power per inch of left/right error (was 0.035)
-    private static final double STRAFE_KD = 0.0057;        // power per in/s of left/right speed
+    // Strafe (left/right) control tuning for moveToWaypoint full stops (DriveTunerV3, 12-20).
+    private static final double STRAFE_KP = 0.0864;        // power per inch of left/right error (was 0.0691)
+    private static final double STRAFE_KD = 0.0113;        // power per in/s of left/right speed (was 0.0057)
     private static final double STRAFE_MIN_POWER = 0.309;  // floor so the last few inches don't crawl (was 0.22)
     private static final double STRAFE_MAX_POWER = 1.0;    // power ceiling (Match4: was 0.6)
 
     // moveToWaypoint has two kinds of move (forward/strafe; the turn control is the same for both):
     //   Full stop (requireFullStop = true): KP and KD, MIN power floors just enough to keep moving, done when
     //     stopped inside the position and heading tolerances.
-    //   Pass-through (false): KP only, drive power never under PASS_THROUGH_MIN_POWER, done within
+    //   Pass-through (false): its own KP only (PASS_THROUGH_..._KP), drive power never under PASS_THROUGH_MIN_POWER, done within
     //     PASS_THROUGH_POSITION_TOLERANCE_INCHES of the point OR once past it (so a wide miss never turns back).
     //     Heading is not checked: the robot finishes turning on the next move.
+    // Pass-through KPs: the gains from before the 12-20 tuning. The tuner only tested straight moves with a full stop.
+    // The ratio of these two sets how a diagonal move curves: with the 12-20 gains here, a simulation of SH1 -> P2P
+    // swung into the hive corner. Check the path clear of the hive before changing them.
+    private static final double PASS_THROUGH_AXIAL_KP = 0.027;
+    private static final double PASS_THROUGH_STRAFE_KP = 0.0691;
     private static final double PASS_THROUGH_MIN_POWER = 0.5;   // ~29 in/s, stops in ~4 in. (DriveTunerV3 12-17)
 
     // Move tolerances
@@ -686,8 +692,8 @@ public abstract class Match4AutoBase extends Match4Common {
             axialPower  = computeAxisPower(robotAxial,      velAxial,      AXIAL_KP,  AXIAL_KD,  AXIAL_MIN_POWER,  translationZeroBand);
             strafePower = computeAxisPower(robotStrafeLeft, velStrafeLeft, STRAFE_KP, STRAFE_KD, STRAFE_MIN_POWER, translationZeroBand);
         } else {
-            axialPower  = robotAxial * AXIAL_KP;
-            strafePower = robotStrafeLeft * STRAFE_KP;
+            axialPower  = robotAxial * PASS_THROUGH_AXIAL_KP;
+            strafePower = robotStrafeLeft * PASS_THROUGH_STRAFE_KP;
             double drivePower = Math.hypot(axialPower, strafePower);
             if (drivePower > 0 && drivePower < PASS_THROUGH_MIN_POWER) {
                 axialPower  *= PASS_THROUGH_MIN_POWER / drivePower;   // same direction, more power

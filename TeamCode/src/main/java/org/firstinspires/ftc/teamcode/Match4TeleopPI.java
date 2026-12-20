@@ -48,6 +48,9 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *   - gamepad2 right bumper: toggle STOWED <-> GATHERING
  *   - Starts STOWED. The driver manages it. The intake can run with the bar STOWED.
  *
+ * DEFENSE SHIELD (servo "defenseServo", Control Hub):
+ *   - gamepad1 A: toggle STOWED <-> DEPLOYED. Starts STOWED (moves there at INIT).
+ *
  * STATUS LED (goBILDA 3118-0808-0002 RGB indicator light, configured as a Servo named "statusLED"):
  *   Ball counts come from the wall color sensor (every ball crosses it): nectar = confirmed nectar,
  *   pollen = every other ball. Opening a launcher gate sets that launcher's count to 0.
@@ -93,6 +96,7 @@ public class Match4TeleopPI extends Match4Common {
     private Servo     pollenGate         = null;
     private Servo     nectarGate         = null;
     private Servo     flowerBar          = null;
+    private Servo     defenseServo       = null;  // defense shield (null if not in the configuration)
     private NectarRampGate nectarRampGate = null; // wall + gate color sensors and nectarHopperGateServo
     private Servo     statusLed          = null;  // goBILDA RGB indicator light (null if not in the configuration)
 
@@ -145,6 +149,7 @@ public class Match4TeleopPI extends Match4Common {
     private final int BTN_B = 8;
     private final int BTN_G2_RIGHT_BUMPER = 10;
     private final int BTN_G1_BACK = 9;
+    private final int BTN_G1_A = 11;
 
     // Servo positions shared with the autos are in Match4Constants. This one is only used in TeleOp.
     private final double nectarGateOpen=0.5;
@@ -152,9 +157,10 @@ public class Match4TeleopPI extends Match4Common {
     private static final int FLOWER_BAR_STOWED = 0;
     private static final int FLOWER_BAR_GATHERING = 1;
     private int flowerBarState = FLOWER_BAR_STOWED;
+    private boolean defenseShieldStowed = true;
 
-    private final double[] buttonLastPressTime = new double[11];
-    private final boolean[] buttonLastState = new boolean[11];
+    private final double[] buttonLastPressTime = new double[12];
+    private final boolean[] buttonLastState = new boolean[12];
 
     private double targetHeading = 0.0;
     private double targetDistanceInches = 0.0; // Global target distance to hive opening (in inches)
@@ -235,6 +241,7 @@ public class Match4TeleopPI extends Match4Common {
         pollenGate = hardwareMap.get(Servo.class, "pollenGate");  //exp hub port 2
         nectarGate = hardwareMap.get(Servo.class, "nectarGate");
         flowerBar = hardwareMap.get(Servo.class, "flowerBar");
+        defenseServo = hardwareMap.tryGet(Servo.class, "defenseServo"); // control hub; optional: TeleOp still runs without it
         nectarRampGate = new NectarRampGate(hardwareMap);   // starts with the gate closed
         statusLed = hardwareMap.tryGet(Servo.class, "statusLED"); // optional: TeleOp still runs without it
         if (statusLed != null) statusLed.setPosition(LED_OFF);
@@ -260,6 +267,7 @@ public class Match4TeleopPI extends Match4Common {
         nectarGate.setPosition(nectarGateClosed);          // blocked
         flowerBar.setPosition(flowerBarStowedPosition);    // stowed is always the starting position
         flowerBarState = FLOWER_BAR_STOWED;
+        if (defenseServo != null) defenseServo.setPosition(defenseShieldStowedPosition);
 
         //pollenShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.6);
         pollenShooter.setVelocityPIDFCoefficients(POLLEN_SHOOTER_P, POLLEN_SHOOTER_I, POLLEN_SHOOTER_D, POLLEN_SHOOTER_F);
@@ -443,6 +451,12 @@ public class Match4TeleopPI extends Match4Common {
                     leftFlipper.setPosition(flipperLeftStowedPosition);
                     flipperleftstowed = true;
                 }
+            }
+
+            // Defense shield toggle: gamepad1 A, stowed <-> deployed
+            if (isPressed(gamepad1.a, BTN_G1_A) && defenseServo != null) {
+                defenseShieldStowed = !defenseShieldStowed;
+                defenseServo.setPosition(defenseShieldStowed ? defenseShieldStowedPosition : defenseShieldDeployedPosition);
             }
 
             // Flower bar toggle (driver manages the bar - the intake does not move it)
@@ -640,6 +654,7 @@ public class Match4TeleopPI extends Match4Common {
                 pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         telemetry.addData("Reseed", reseedStatus);
+        telemetry.addData("Shield", defenseServo == null ? "NOT CONFIGURED" : defenseShieldStowed ? "STOWED" : "DEPLOYED");
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
         telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
