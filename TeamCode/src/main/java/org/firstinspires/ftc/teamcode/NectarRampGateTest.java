@@ -27,7 +27,7 @@ import java.util.Locale;
  *
  * gamepad1:
  *   right trigger  run the intake       left trigger  reverse the intake
- *   X              toggle the ramp gate by hand (same as gamepad2 X in Match4Teleop)
+ *   X              toggle the ramp gate by hand (same as gamepad2 X in Match4TeleopPI)
  *   A              write a MARK line into the log (label each test)
  *
  * 1. Gate positions: set NectarRampGate GATE_CLOSED / GATE_OPEN in FTC Dashboard (Config tab).

@@ -1,17 +1,16 @@
 package org.firstinspires.ftc.teamcode;
 
+import static org.firstinspires.ftc.teamcode.Match4Constants.*;
+
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.limelightvision.LLResult;
-import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
-import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
@@ -24,7 +23,10 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
 /*
  * Match4TeleopPI
  * --------------------------------------------------------------------------------
- * Copy of Match4Teleop with a PI heading hold (floor + P + I, with
+ * Changed 2026-12-20: now the only Match4 TeleOp (Match4Teleop was removed). The launcher, servo, hive and pod
+ *   offset numbers moved to Match4Constants, and four functions moved to Match4Common. No values changed.
+ *
+ * PI heading hold (floor + P + I, with
  * 1 deg / 2 deg hysteresis) in place of the fixed 0.17 minimum turn power.
  * See "Heading correction tuning (PI version)" below.
  *
@@ -63,7 +65,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  */
 
 @TeleOp(name="Match4TeleopPI", group="Linear OpMode")
-public class Match4TeleopPI extends LinearOpMode {
+public class Match4TeleopPI extends Match4Common {
 
     // Declare OpMode members for hardware.
     private ElapsedTime runtime = new ElapsedTime();
@@ -94,16 +96,11 @@ public class Match4TeleopPI extends LinearOpMode {
     private NectarRampGate nectarRampGate = null; // wall + gate color sensors and nectarHopperGateServo
     private Servo     statusLed          = null;  // goBILDA RGB indicator light (null if not in the configuration)
 
-    // Status LED (goBILDA 3118-0808-0002): the servo position picks the color
+    // Status LED (RED, GREEN and BLUE are in Match4Constants)
     private static final double LED_OFF = 0.0;
-    private static final double LED_RED = 0.279;
-    private static final double LED_GREEN = 0.500;
-    private static final double LED_BLUE = 0.611;
     private static final int    LED_FULL_BALL_COUNT = 4;        // red at this many balls with the intake on
     private static final double LED_READY_MIN_DIST_INCHES = 29.0; // green only when target distance is between these
     private static final double LED_READY_MAX_DIST_INCHES = 50.0;
-    private static final double LED_READY_RPM_TOLERANCE = 20.0;   // green only when each launcher's smoothed RPM is this close to its command
-    private static final double LED_READY_RPM_HOLD_MS = 300;      // ... for this long in a row
     private double ledRpmInRangeSinceMs = -1;                     // -1 = not in range now
     private static final double LED_BLINK_HALF_PERIOD_SEC = 0.25; // blinking green: 0.25 s on, 0.25 s off
     private int pollenCount = 0, nectarCount = 0;   // balls in each hopper (from the wall sensor)
@@ -117,34 +114,20 @@ public class Match4TeleopPI extends LinearOpMode {
     private String ledState = "OFF";                // telemetry
     private double lastLedPosition = LED_OFF;
 
-
-    // goBILDA Pinpoint Odometry Computer & Limelight 3A
-    private GoBildaPinpointDriver pinpoint = null;
-    private Limelight3A limelight = null;
-    private String allianceColor = "NONE"; // "RED", "BLUE", or "NONE"
     private boolean allianceFromAuto = false; // true if the alliance color was loaded from Autonomous (even if "NONE")
 
     // Shooter RPM scales with distance to goal:
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
-    // The gamepad2 dpad adjusts the gain (1.0 = use the slope as-is).
-    private double pollenShooterRPMSlope = 3.3;
-    private double pollenShooterRPMOffset = 2511.3-15.0;  // ~2615 RPM at 36 in (was 2400, match 2 data was 2366)
+    // The gamepad2 dpad adjusts the gain (1.0 = use the slope as-is). The slopes and offsets are in Match4Constants.
     private double pollenShooterRPMGain = 1.0;
-    private double nectarShooterRPMSlope = 3.6;
-    private double nectarShooterRPMOffset = 2570;  // ~2700 RPM at 36 in (nectar needs higher RPM than pollen; was 2441.3 with slope 3.3)
     private double nectarShooterRPMGain = 1.0;
     private static final double SHOOTER_RPM_GAIN_STEP = 0.1; // rpm slope gain change per dpad press about 10rpm per press
-    private static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
 
     private int pollenShooterSpeed = 2366 * 28 / 60; // RPM converted to ticks/sec (recomputed every loop from distance)
     private int nectarShooterSpeed = 2366 * 28 / 60; // RPM converted to ticks/sec (recomputed every loop from distance)
     private boolean shooteron = false;
     private double nectarFilteredShooterRpm = 0;
     private double pollenFilteredShooterRpm = 0;
-    // Smoothing time constant in seconds: higher = smoother/slower to settle. Uses the measured loop time, so it
-    // smooths the same in the autos (~30-35 ms loops) and TeleOp (40 ms). Was 0.15 per loop (about the same).
-    private static final double SHOOTER_RPM_FILTER_SEC = 0.20;
-    private long lastRpmFilterNs = 0;
     private boolean flipperleftstowed = true;
     private boolean flipperrightstowed = true;
     private boolean pollenGateBlocked = true;
@@ -163,27 +146,8 @@ public class Match4TeleopPI extends LinearOpMode {
     private final int BTN_G2_RIGHT_BUMPER = 10;
     private final int BTN_G1_BACK = 9;
 
-    // =========================================================================================
-    // SERVO POSITIONS - every servo position this OpMode uses. Edit these here.
-    //   Values shared with other V3 files must match (Match3LimeLightTeleopV3 is the reference).
-    //   Flower bar: TUNE with Match3FlowerBarTunerV3. Lower servo value = bar higher.
-    // =========================================================================================
-    // Gates and flippers
-    private final double pollenGateClosed=1.0;
-    private final double pollenGateOpen=0.6;
-    private final double nectarGateClosed=0.35;
+    // Servo positions shared with the autos are in Match4Constants. This one is only used in TeleOp.
     private final double nectarGateOpen=0.5;
-    private final double flipperRightStowedPosition=0.75;
-    private final double flipperRightOpenPosition=0.0;
-    private final double flipperLeftStowedPosition=0.8;
-    private final double flipperLeftOpenPosition=0.05;
-
-    // Flower bar
-    //   STOWED:    uppermost. Start, shooting, and driving. The intake can run with the bar STOWED.
-    //   GATHERING: lowest. Used for retrieving pollen from a flower.
-    private final double flowerBarStowedPosition=0.14;
-    private final double flowerBarGatheringPosition=0.60;
-    // ===================================== end SERVO POSITIONS ===============================
 
     private static final int FLOWER_BAR_STOWED = 0;
     private static final int FLOWER_BAR_GATHERING = 1;
@@ -191,13 +155,6 @@ public class Match4TeleopPI extends LinearOpMode {
 
     private final double[] buttonLastPressTime = new double[11];
     private final boolean[] buttonLastState = new boolean[11];
-
-    // Pinpoint Pod Offsets (in Inches)
-    private double xPodOffsetInches = -3.123; // X pod offset + is left sideways from robot center (DriveTunerV3 Mode 0, 12-17; was -3.600)
-    private double yPodOffsetInches = -6.429; // Y pod offset + is forward from robot center (DriveTunerV3 Mode 0, 12-17; was -6.500)
-
-    private double laucherToRobotCenterX=-9.0;
-    private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
 
     private double targetHeading = 0.0;
     private double targetDistanceInches = 0.0; // Global target distance to hive opening (in inches)
@@ -257,8 +214,6 @@ public class Match4TeleopPI extends LinearOpMode {
     private double lastHeadingErrorSign = 0.0;
     private double lastHeadingTimeSec = -1.0;
     private double lastYaw = 0.0;           // last turn power sent (for telemetry)
-    private boolean pinpointLost = false;    // the last Pinpoint read failed (see pinpointReadOk)
-    private int pinpointDropouts = 0;        // dropouts since INIT (telemetry)
     private double lastGoodHeading = 0.0;    // radians, used for field-oriented driving during a dropout
     private static final double MAX_TURN_AGGRESSION = 1.5; // pushing the stick to full deflection scales gain/ceiling up to this factor (reaches full motor power)
     private static final double B_AIM_STICK_EQUIVALENT = 0.75; // while B is held, Kp is scaled as if the right stick were pushed this far
@@ -307,10 +262,10 @@ public class Match4TeleopPI extends LinearOpMode {
         flowerBarState = FLOWER_BAR_STOWED;
 
         //pollenShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.6);
-        pollenShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.8);
+        pollenShooter.setVelocityPIDFCoefficients(POLLEN_SHOOTER_P, POLLEN_SHOOTER_I, POLLEN_SHOOTER_D, POLLEN_SHOOTER_F);
         pollenShooter.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         pollenShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        nectarShooter.setVelocityPIDFCoefficients(350, 0, 0, 12.8);
+        nectarShooter.setVelocityPIDFCoefficients(NECTAR_SHOOTER_P, NECTAR_SHOOTER_I, NECTAR_SHOOTER_D, NECTAR_SHOOTER_F);
         nectarShooter.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         nectarShooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
 
@@ -590,14 +545,6 @@ public class Match4TeleopPI extends LinearOpMode {
         }
     }
 
-    /** Share of the new RPM reading to use this loop, from the time since the last loop. Call once per loop. */
-    private double shooterRpmFilterAlpha() {
-        long nowNs = System.nanoTime();
-        double dtSec = lastRpmFilterNs == 0 ? 0.035 : (nowNs - lastRpmFilterNs) / 1e9;
-        lastRpmFilterNs = nowNs;
-        return 1.0 - Math.exp(-dtSec / SHOOTER_RPM_FILTER_SEC);
-    }
-
     /**
      * Status LED: RED = intake on with 4+ balls; SOLID GREEN = ready to shoot (open the gates);
      * BLINKING GREEN = aim and distance good but something else not ready (B can be released); otherwise OFF.
@@ -610,14 +557,14 @@ public class Match4TeleopPI extends LinearOpMode {
         double pollenCmdRpm = pollenShooterSpeed * 60.0 / 28;
         double nectarCmdRpm = nectarShooterSpeed * 60.0 / 28;
         boolean rpmInRange = shooteron
-                && Math.abs(pollenFilteredShooterRpm - pollenCmdRpm) <= LED_READY_RPM_TOLERANCE
-                && Math.abs(nectarFilteredShooterRpm - nectarCmdRpm) <= LED_READY_RPM_TOLERANCE;
+                && Math.abs(pollenFilteredShooterRpm - pollenCmdRpm) <= RPM_TOLERANCE
+                && Math.abs(nectarFilteredShooterRpm - nectarCmdRpm) <= RPM_TOLERANCE;
         if (!rpmInRange) {
             ledRpmInRangeSinceMs = -1;
         } else if (ledRpmInRangeSinceMs < 0) {
             ledRpmInRangeSinceMs = runtime.milliseconds();
         }
-        boolean rpmReady = rpmInRange && runtime.milliseconds() - ledRpmInRangeSinceMs >= LED_READY_RPM_HOLD_MS;
+        boolean rpmReady = rpmInRange && runtime.milliseconds() - ledRpmInRangeSinceMs >= RPM_OK_DWELL_MS;
         boolean distanceReady = targetDistanceInches > LED_READY_MIN_DIST_INCHES
                 && targetDistanceInches < LED_READY_MAX_DIST_INCHES;
         boolean aimReady = ledAimReady;   // from the heading controller (see driveFieldOriented)
@@ -716,19 +663,6 @@ public class Match4TeleopPI extends LinearOpMode {
         }
 
         telemetry.update();
-    }
-
-    /**
-     * Call right after pinpoint.update(). False = that read failed (I2C dropout, about 0.1-0.2 s at a time):
-     * the Pinpoint's X, Y, heading and speeds then all read 0 and must not be used.
-     * A good read always has the Pinpoint's own loop time in it (500-1100 us); a failed read has 0.
-     * This still works when the robot really is at 0, 0, 0.
-     */
-    private boolean pinpointReadOk() {
-        boolean ok = pinpoint.getLoopTime() > 0;
-        if (!ok && !pinpointLost) pinpointDropouts++;
-        pinpointLost = !ok;
-        return ok;
     }
 
     /**
@@ -1025,15 +959,15 @@ public class Match4TeleopPI extends LinearOpMode {
         launcherY += llOffsetY;
 
         // Distance to Hive 1 (-12.75, -16.84)
-        double hive1X = -12.75;
-        double hive1Y = -16.84;
+        double hive1X = HIVE1_X_INCHES;
+        double hive1Y = HIVE1_Y_INCHES;
         double dx1 = launcherX - hive1X;
         double dy1 = launcherY - hive1Y;
         double dist1Sq = dx1 * dx1 + dy1 * dy1;
 
         // Distance to Hive 2 (-12.75, +16.84)
-        double hive2X = -12.75;
-        double hive2Y = 16.84;
+        double hive2X = HIVE2_X_INCHES;
+        double hive2Y = HIVE2_Y_INCHES;
         double dx2 = launcherX - hive2X;
         double dy2 = launcherY - hive2Y;
         double dist2Sq = dx2 * dx2 + dy2 * dy2;
@@ -1053,57 +987,6 @@ public class Match4TeleopPI extends LinearOpMode {
 
         // Heading so rearward launcher (-X_robot) points at target:
         return Math.atan2(launcherY - bestHiveY, launcherX - bestHiveX);
-    }
-
-    /**
-     * Looks at all AprilTags the Limelight sees and picks the one closest to the center of the
-     * camera view. Red tags are IDs 30-37, blue tags are IDs 38-45.
-     * Needs Pipeline 0 (all tags) to be active.
-     * @return "RED", "BLUE", or "NONE" if no hive tag is seen
-     */
-    private String detectAllianceColor() {
-        if (limelight == null) {
-            return "NONE";
-        }
-
-        LLResult llResult = limelight.getLatestResult();
-        if (llResult == null || !llResult.isValid()) {
-            return "NONE";
-        }
-
-        int closestTagId = -1;
-        double closestOffsetDegrees = Double.MAX_VALUE;
-        for (LLResultTypes.FiducialResult fiducial : llResult.getFiducialResults()) {
-            // Angle between the tag and the center of the camera view
-            double offsetDegrees = Math.hypot(fiducial.getTargetXDegrees(), fiducial.getTargetYDegrees());
-            if (offsetDegrees < closestOffsetDegrees) {
-                closestOffsetDegrees = offsetDegrees;
-                closestTagId = fiducial.getFiducialId();
-            }
-        }
-
-        if (closestTagId >= 30 && closestTagId <= 37) {
-            return "RED";
-        } else if (closestTagId >= 38 && closestTagId <= 45) {
-            return "BLUE";
-        }
-        return "NONE";
-    }
-
-    /**
-     * Switches the Limelight to the pipeline that only sees our alliance's tags.
-     * Pipeline 1 = red tags only, Pipeline 2 = blue tags only.
-     * If the alliance is NONE, does nothing.
-     */
-    private void selectAlliancePipeline() {
-        if (limelight == null) {
-            return;
-        }
-        if (allianceColor.equals("RED")) {
-            limelight.pipelineSwitch(1);
-        } else if (allianceColor.equals("BLUE")) {
-            limelight.pipelineSwitch(2);
-        }
     }
 
     /**
