@@ -178,6 +178,9 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double flower1YInches = 59.0+2.0;                 // 61
     private double flower1HeadingDegrees = 90.0;
     private double flower1ShootHeadingDegrees = 105.0;        // aim for the shot from Flower 1 (calculated, tune on the field)
+    // SHF1: same spot as the shot after the Flower 1 gather (2 in. back), for driving there with the bar stowed
+    private double shf1XInches = flower1XInches;              // -22.5
+    private double shf1YInches = 52.5;                        // robot center is ~54.75 in the flower, minus the back-outs
     // F1A: Flower 1 approach and back-out
     private double f1aXInches = flower1XInches;                                   // -22.5
     private double f1aYInches = flower1YInches - FLOWER_APPROACH_OFFSET_INCHES;   // 47
