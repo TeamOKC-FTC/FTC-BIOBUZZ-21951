@@ -94,7 +94,9 @@ public class Match4Teleop extends LinearOpMode {
     private static final int    LED_FULL_BALL_COUNT = 4;        // red at this many balls with the intake on
     private static final double LED_READY_MIN_DIST_INCHES = 29.0; // green only when target distance is between these
     private static final double LED_READY_MAX_DIST_INCHES = 50.0;
-    private static final double LED_READY_RPM_TOLERANCE = 40.0;   // green only when each launcher is this close to its command
+    private static final double LED_READY_RPM_TOLERANCE = 20.0;   // green only when each launcher's smoothed RPM is this close to its command
+    private static final double LED_READY_RPM_HOLD_MS = 300;      // ... for this long in a row
+    private double ledRpmInRangeSinceMs = -1;                     // -1 = not in range now
     private static final double LED_BLINK_HALF_PERIOD_SEC = 0.25; // blinking green: 0.25 s on, 0.25 s off
     private int pollenCount = 0, nectarCount = 0;   // balls in each hopper (from the wall sensor)
     private int lastWallBallCount = 0, lastWallNectarCount = 0;
@@ -132,7 +134,10 @@ public class Match4Teleop extends LinearOpMode {
     private boolean shooteron = false;
     private double nectarFilteredShooterRpm = 0;
     private double pollenFilteredShooterRpm = 0;
-    private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
+    // Smoothing time constant in seconds: higher = smoother/slower to settle. Uses the measured loop time, so it
+    // smooths the same in the autos (~30-35 ms loops) and TeleOp (40 ms). Was 0.15 per loop (about the same).
+    private static final double SHOOTER_RPM_FILTER_SEC = 0.20;
+    private long lastRpmFilterNs = 0;
     private boolean flipperleftstowed = true;
     private boolean flipperrightstowed = true;
     private boolean pollenGateBlocked = true;
@@ -519,6 +524,14 @@ public class Match4Teleop extends LinearOpMode {
         }
     }
 
+    /** Share of the new RPM reading to use this loop, from the time since the last loop. Call once per loop. */
+    private double shooterRpmFilterAlpha() {
+        long nowNs = System.nanoTime();
+        double dtSec = lastRpmFilterNs == 0 ? 0.035 : (nowNs - lastRpmFilterNs) / 1e9;
+        lastRpmFilterNs = nowNs;
+        return 1.0 - Math.exp(-dtSec / SHOOTER_RPM_FILTER_SEC);
+    }
+
     /**
      * Status LED: RED = intake on with 4+ balls; SOLID GREEN = ready to shoot (open the gates);
      * BLINKING GREEN = aim and distance good but something else not ready (B can be released); otherwise OFF.
@@ -530,9 +543,15 @@ public class Match4Teleop extends LinearOpMode {
 
         double pollenCmdRpm = pollenShooterSpeed * 60.0 / 28;
         double nectarCmdRpm = nectarShooterSpeed * 60.0 / 28;
-        boolean rpmReady = shooteron
+        boolean rpmInRange = shooteron
                 && Math.abs(pollenFilteredShooterRpm - pollenCmdRpm) <= LED_READY_RPM_TOLERANCE
                 && Math.abs(nectarFilteredShooterRpm - nectarCmdRpm) <= LED_READY_RPM_TOLERANCE;
+        if (!rpmInRange) {
+            ledRpmInRangeSinceMs = -1;
+        } else if (ledRpmInRangeSinceMs < 0) {
+            ledRpmInRangeSinceMs = runtime.milliseconds();
+        }
+        boolean rpmReady = rpmInRange && runtime.milliseconds() - ledRpmInRangeSinceMs >= LED_READY_RPM_HOLD_MS;
         boolean distanceReady = targetDistanceInches > LED_READY_MIN_DIST_INCHES
                 && targetDistanceInches < LED_READY_MAX_DIST_INCHES;
         boolean aimReady = ledAimReady;   // from the heading controller (see driveFieldOriented)
@@ -568,11 +587,12 @@ public class Match4Teleop extends LinearOpMode {
         // Shooter speeds (actual is read from the hub, filtered)
         int pollenCmdRpm = shooteron ? pollenShooterSpeed * 60 / 28 : 0;
         int nectarCmdRpm = shooteron ? nectarShooterSpeed * 60 / 28 : 0;
+        double rpmAlpha = shooterRpmFilterAlpha();
         double rawRpm = pollenShooter.getVelocity() * 60 / 28;
-        pollenFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - pollenFilteredShooterRpm);
+        pollenFilteredShooterRpm += rpmAlpha * (rawRpm - pollenFilteredShooterRpm);
         double pollenRawRpm = rawRpm;
         rawRpm = nectarShooter.getVelocity() * 60 / 28;
-        nectarFilteredShooterRpm += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - nectarFilteredShooterRpm);
+        nectarFilteredShooterRpm += rpmAlpha * (rawRpm - nectarFilteredShooterRpm);
 
         // FTC Dashboard graph (Graph tab): launcher RPM every loop. Raw (unfiltered) actual RPM shows the
         // dip when a ball goes through and the recovery. Over USB: adb forward tcp:8080 tcp:8080 and

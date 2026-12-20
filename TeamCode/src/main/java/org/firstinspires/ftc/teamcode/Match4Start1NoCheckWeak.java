@@ -14,6 +14,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
 
 /*
@@ -22,14 +23,14 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  * Match 4 Autonomous OpMode: starts at S1. Same code as Match4Start1Weak except the steps below
  * (built from Match3 V3 techniques). Point names match 26-27 Season\Match4_Auto_Positions_Red.pptx.
  *   1. Shoot at SH1 (= S1, no move first).
- *   2. F2A -> Flower 2 pickup -> F2A.
- *   4. F1A (pass-through) -> W3 (pass-through).
+ *   2. F2A -> Flower 2 pickup, then straight to V1 (pass-through, clears the hive corner).
+ *   4. W3 (pass-through).
  *   10. Hive check at W3.
  *      - Hive up (or no alliance seen at INIT): shoot at SH3, then
- *          11. W3 (pass-through) -> F1A -> Flower 1 pickup -> F1A
- *          12. W3 (pass-through) -> shoot at SH3 again
- *          13. W3 (pass-through) -> F1A (pass-through) -> park at the spot picked in the INIT menu (P2 or P3).
- *      - Hive down: step 13 (W3 -> F1A -> park).
+ *          11. W3 (pass-through) -> F1A -> Flower 1 pickup
+ *          12. 2 in. back, aim, hive check, shoot from Flower 1 (no shot if the hive is down)
+ *          Then park at the spot picked in the INIT menu (P2 or P3).
+ *      - Hive down: 13. W3 (pass-through) -> F1A (pass-through) -> park.
  * INIT menu (gamepad1): dpad UP = park P3, dpad DOWN = park P2. Default P3. Shown in telemetry.
  * Status LED ("statusLED", optional): solid alliance color (RED, BLUE, or GREEN for NONE),
  *   same as Match4Teleop before PLAY. Stays on that color for the whole auto.
@@ -80,8 +81,12 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double laucherToRobotCenterX=-9.0;
     private double laucherToRobotCenterY=0.0;  //was -4.0 on match2 robot
 
-    private double pollenFilteredRPM = 0;
-    private static final double SHOOTER_RPM_FILTER_ALPHA = 0.15; // lower = smoother/slower to settle
+    private double pollenRawRPM = 0;      // unsmoothed, steps of about 43 RPM: first shot
+    private double pollenFilteredRPM = 0; // smoothed: later shots and telemetry
+    // Smoothing time constant in seconds: higher = smoother/slower to settle. Uses the measured loop time, so it
+    // smooths the same in the autos (~30-35 ms loops) and TeleOp (40 ms). Was 0.15 per loop (about the same).
+    private static final double SHOOTER_RPM_FILTER_SEC = 0.20;
+    private long lastRpmFilterNs = 0;
 
     // Pinpoint Pod Offsets (in Inches)
     private double xPodOffsetInches = -3.123; // X pod offset + is left sideways from robot center (DriveTunerV3 Mode 0, 12-17; was -3.600)
@@ -132,6 +137,8 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double s1XInches = -9.5;
     private double s1YInches = -71.0+9.0;                     // -62
     private double s1HeadingDegrees = -90.0;
+    // SH1 for the 2nd shot there: S1 but 1 in. off the wall (like SH3), so the robot can turn for the camera aim
+    private double sh1YInches = s1YInches + 1.0;              // -61
     private double s2XInches = -18.5-1.0-9.0;                 // -28.5
     private double s2YInches = -71.0+9.0;                     // -62
     private double s2HeadingDegrees = -90.0;
@@ -160,10 +167,17 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double p2pYInches = f2aYInches;                   // -22.5
     private double p2pHeadingDegrees = -90.0;
 
+    // V1: pass-through point on the way from the Flower 2 side to F1A. Keeps the robot clear of the hive corner
+    // (about X -24.5, Y 19.5): the straight line P2P -> F1A hits it with the front right wheel.
+    private double v1XInches = -40.0;
+    private double v1YInches =  28.0;
+    private double v1HeadingDegrees = 90.0;
+
     // Flower 1 entry (no step drives here: F1A is offset from it)
     private double flower1XInches = -24.0+1.5;                // -22.5
     private double flower1YInches = 59.0+2.0;                 // 61
     private double flower1HeadingDegrees = 90.0;
+    private double flower1ShootHeadingDegrees = 105.0;        // aim for the shot from Flower 1 (calculated, tune on the field)
     // F1A: Flower 1 approach and back-out
     private double f1aXInches = flower1XInches;                                   // -22.5
     private double f1aYInches = flower1YInches - FLOWER_APPROACH_OFFSET_INCHES;   // 47
@@ -183,8 +197,8 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double gaYInches = -54.0;
     private double gardenHeadingDegrees = -90.0;
 
-    // UH1 / UH2: under-hive pass-through points. Very little room beside the robot under the hive:
-    // no turning while under it. The 180 deg turn happens AT the point (turn in place, pass-through).
+    // UH1 / UH2: under-hive full-stop points. Very little room beside the robot under the hive:
+    // no turning while under it. The 180 deg turn happens AT the point (turn in place, full stop).
     // Everywhere else the robot turns during the drive (no turn in place).
     private double uh1XInches = -11.0;
     private double uh1YInches =  30.0;
@@ -219,7 +233,54 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private static final double FLOWER_BACKOFF_INCHES = 0.25;     // distance to back off from the stalled position
     private static final double FLOWER_BACKOFF_POWER = 0.20;      // just above the 0.17 static-friction floor
     private static final double FLOWER_BACKOFF_TIMEOUT_MS = 250;  // give up after this long even if not 0.25 in. yet
+    // Shooting from Flower 1: stop this far back from the bar-cycling position, then turn in place and shoot
+    private static final double FLOWER_SHOT_BACKOFF_INCHES = 2.0;   // room for the lowered bar to swing to the shot heading
+    private static final double FLOWER_SHOT_BACKOFF_TIMEOUT_MS = 1000;
+    private static final double AIM_TURN_TIMEOUT_MS = 2000;
+    private boolean aimTurnActive = false;
+
+    // Camera aim and distance for every shot (runCameraShot). First shot: done while the launcher spins up. Same Limelight math and
+    // limits as Match4TeleopPI. One look and one correction turn per shot; no good look = preset heading and
+    // Pinpoint distance.
+    private static final int    CAMERA_READINGS_NEEDED = 3;        // pictures in a row that must agree, then averaged
+    private static final double CAMERA_AGREE_DEGREES = 2.0;        // a picture farther off than this starts the count over (hive still moving)
+    private static final double CAMERA_AGREE_INCHES = 2.0;
+    private static final double CAMERA_LOOK_MAX_MS = 400;          // give up on the camera after this long
+    private static final double CAMERA_FIRST_LOOK_MAX_MS = 1000;   // same for the first shot: the launcher is still spinning up, and the pipeline was just switched
+    private static final double CAMERA_MAX_AGE_MS = 100;           // older pictures are ignored
+    private static final double CAMERA_MAX_TURN_RATE_DEG_PER_SEC = 20.0;
+    private static final double CAMERA_MAX_SPEED_IN_PER_SEC = 6.0;
+    private static final double CAMERA_MIN_CORRECTION_DEGREES = 2.0;  // closer than this: shoot without turning
+    private static final double CAMERA_MAX_CORRECTION_DEGREES = 10.0; // more than this: bad reading, use the preset
+    private static final double CAMERA_MAX_DISTANCE_DIFF_INCHES = 12.0; // camera and Pinpoint distance farther apart than this: bad reading
+    private static final double CAMERA_TURN_TIMEOUT_MS = 1000;
+    private static final double WALL_INCHES = 71.0;                // field center to wall
+    private static final double ROBOT_HALF_SIZE_INCHES = 9.0;
+    private static final double WALL_TURN_MARGIN_INCHES = 0.5;     // extra room between a turning corner and the wall
+    private int cameraShotPhase = 0;          // 0 = start, 1 = looking, 2 = correction turn, 3 = shooting
+    private double cameraPhaseStartMs;
+    private int cameraReadings = 0;
+    private double cameraTurnSumDeg = 0.0;
+    private double cameraDistanceSumInches = 0.0;
+    private double cameraLastTimestamp = -1;
+    private double cameraDistanceInches = Double.NaN; // distance for the RPM during this shot (NaN = use the Pinpoint distance)
+    private String cameraShotResult = "-";
+    private double aimXInches;
+    private double aimYInches;
+    private double aimHeadingDegrees;          // heading of the last turnInPlace()
+    private double cameraTargetHeadingDegrees;
     private boolean backoffActive = false;
+
+    // Leaving a flower without stopping (leaveFlower): distances from where the robot starts backing out.
+    // It must start STRAIGHT back: the strut that holds the flower bar (far left side, angled down from above the
+    // chassis front) hits the upper part of the flower if the robot slides sideways with the bar around it.
+    private static final double FLOWER_EXIT_BAR_UP_INCHES = 6.0;  // straight back this far, then raise the bar and head for the next point
+    private static final double FLOWER_EXIT_TURN_INCHES = 12.0;   // keep the flower heading this far, then turn
+    private static final double FLOWER_EXIT_AIM_INCHES = 24.0;    // straight-back part aims this far behind, so it doesn't slow down at 6 in.
+    private boolean flowerExitActive = false;
+    private boolean flowerExitBarUp = false;
+    private double flowerExitStartXInches;
+    private double flowerExitStartYInches;
     private double backoffStartXInches;
     private double backoffStartYInches;
     private double backoffStartTimeMs;
@@ -264,17 +325,21 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private static final double STRAFE_MIN_POWER = 0.309;  // floor so the last few inches don't crawl (was 0.22)
     private static final double STRAFE_MAX_POWER = 1.0;    // power ceiling (Match4: was 0.6)
 
-    // D on forward/strafe for pass-through waypoints (requireFullStop = false). false = no braking into a
-    // waypoint the robot doesn't stop at. The turn D is always on. The tuner only tested full stops.
-    private static final boolean PASS_THROUGH_USES_D = false;
+    // moveToWaypoint has two kinds of move (forward/strafe; the turn control is the same for both):
+    //   Full stop (requireFullStop = true): KP and KD, MIN power floors just enough to keep moving, done when
+    //     stopped inside the position and heading tolerances.
+    //   Pass-through (false): KP only, drive power never under PASS_THROUGH_MIN_POWER, done within
+    //     PASS_THROUGH_POSITION_TOLERANCE_INCHES of the point OR once past it (so a wide miss never turns back).
+    //     Heading is not checked: the robot finishes turning on the next move.
+    private static final double PASS_THROUGH_MIN_POWER = 0.5;   // ~29 in/s, stops in ~4 in. (DriveTunerV3 12-17)
 
     // Move tolerances
     private static final double POSITION_TOLERANCE_INCHES = 1.5;
     private static final double HEADING_TOLERANCE_DEGREES = 2.0;
     private static final double PRECISE_POSITION_TOLERANCE_INCHES = 1.0;
     private static final double PRECISE_HEADING_TOLERANCE_DEGREES = 1.5;
-    private static final double PASS_THROUGH_POSITION_TOLERANCE_INCHES = 3.0; // pass-through waypoint, no full stop
-    private static final double PASS_THROUGH_HEADING_TOLERANCE_DEGREES = 5.0; // pass-through waypoint, no full stop
+    private static final double PASS_THROUGH_POSITION_TOLERANCE_INCHES = 3.0; // radius: how early to go on to the next point
+    private static final double PASS_THROUGH_HEADING_TOLERANCE_DEGREES = 5.0; // only sets the turn's zero-power band (half of this)
 
     // Zero-power bands
     private static final double ZERO_POWER_BAND_FRACTION = 0.5;
@@ -285,11 +350,18 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private static final double SETTLE_DWELL_MS = 150;
 
     // RPM_OK tuning
-    private static final double RPM_TOLERANCE_PERCENT = 0.015;
-    private static final double RPM_TOLERANCE_MIN_FLOOR = 20;
-    private static final double RPM_OK_DWELL_MS = 1000;
+    //   First shot: the gate opens on the first unsmoothed reading at or above the target (the launcher is
+    //   climbing from a stop; smoothing would only add delay).
+    //   Later shots: smoothed RPM within RPM_TOLERANCE for RPM_OK_DWELL_MS (the launcher has been on a while).
+    //   The later-shot rule also opens the first shot, in case the wheel holds just under a 43 RPM step and
+    //   never reads at or above the target.
+    private static final double RPM_TOLERANCE = 20;
+    private static final double RPM_OK_DWELL_MS = 300;
+    private static final double FIRST_SHOT_RPM_SLACK = 5;  // counts as "at target" (a 1 RPM target change must not cost a 43 RPM step)
+    private boolean rpmAtTarget = false;                   // this loop's unsmoothed reading is at or above the target
+    private boolean firstShotStarted = false;
     private double rpmInBandSinceMs = -1;
-    private boolean rpmReady = false; // RPM_OK() result, checked every loop so the 1 sec dwell is met while driving
+    private boolean rpmReady = false; // RPM_OK() result, checked every loop so the dwell is met while driving
 
     // Shooting tuning (same approach as Match3Start3FlowerAutoV3)
     private static final double SHOOT_GATE_OPEN_MS = 2250;    // gate stays open this long (4 pollen take ~2 sec), then closes
@@ -315,6 +387,8 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private double activePositionToleranceInches;
     private double activeHeadingToleranceDegrees;
     private double moveStartTimeMs;
+    private double moveStartXInches;
+    private double moveStartYInches;
     private double settleStartTimeMs = -1;
 
     // Pinpoint dropout guard
@@ -567,6 +641,7 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
         telemetry.addData("Match time (s)", "%.1f", runtime.seconds());
         telemetry.addData("Flower drive-in", stallDriveResult);
         telemetry.addData("Hive Tags Seen", hiveTagCount);
+        telemetry.addData("Last shot aim", cameraShotResult);
         telemetry.addData("RPMcommand=", pollenShooterSpeed * 60 / 28);
         telemetry.addData("RPMActual=", pollenFilteredRPM);
         telemetry.update();
@@ -645,6 +720,8 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
             activePositionToleranceInches = positionToleranceInches;
             activeHeadingToleranceDegrees = headingToleranceDegrees;
             moveStartTimeMs = nowMs;
+            moveStartXInches = pinpoint.getPosition().getX(DistanceUnit.INCH);
+            moveStartYInches = pinpoint.getPosition().getY(DistanceUnit.INCH);
             settleStartTimeMs = -1;
         }
 
@@ -683,7 +760,11 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
         if (timedOut) {
             done = true;
         } else if (!requireFullStop) {
-            done = positionOk && headingOk;
+            // Past the point: across the line through it, square to the direction from the start of the move
+            double legX = targetXInches - moveStartXInches;
+            double legY = targetYInches - moveStartYInches;
+            boolean pastPoint = -(errX * legX + errY * legY) >= 0;
+            done = positionOk || pastPoint;
         } else if (toleranceMet) {
             if (settleStartTimeMs < 0) {
                 settleStartTimeMs = nowMs;
@@ -710,12 +791,20 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
         double velAxial = velX * Math.cos(currentHeadingRad) + velY * Math.sin(currentHeadingRad);
         double velStrafeLeft = -velX * Math.sin(currentHeadingRad) + velY * Math.cos(currentHeadingRad);
         double angularVelRadPerSec = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
-        boolean useD = requireFullStop || PASS_THROUGH_USES_D;
-        double axialKd = useD ? AXIAL_KD : 0.0;
-        double strafeKd = useD ? STRAFE_KD : 0.0;
-
-        double axialPower  = computeAxisPower(robotAxial,      velAxial,      AXIAL_KP,  axialKd,  AXIAL_MIN_POWER,  translationZeroBand);
-        double strafePower = computeAxisPower(robotStrafeLeft, velStrafeLeft, STRAFE_KP, strafeKd, STRAFE_MIN_POWER, translationZeroBand);
+        double axialPower;
+        double strafePower;
+        if (requireFullStop) {
+            axialPower  = computeAxisPower(robotAxial,      velAxial,      AXIAL_KP,  AXIAL_KD,  AXIAL_MIN_POWER,  translationZeroBand);
+            strafePower = computeAxisPower(robotStrafeLeft, velStrafeLeft, STRAFE_KP, STRAFE_KD, STRAFE_MIN_POWER, translationZeroBand);
+        } else {
+            axialPower  = robotAxial * AXIAL_KP;
+            strafePower = robotStrafeLeft * STRAFE_KP;
+            double drivePower = Math.hypot(axialPower, strafePower);
+            if (drivePower > 0 && drivePower < PASS_THROUGH_MIN_POWER) {
+                axialPower  *= PASS_THROUGH_MIN_POWER / drivePower;   // same direction, more power
+                strafePower *= PASS_THROUGH_MIN_POWER / drivePower;
+            }
+        }
 
         double scale = Math.max(Math.abs(axialPower) / AXIAL_MAX_POWER, Math.abs(strafePower) / STRAFE_MAX_POWER);
         if (scale > 1.0) {
@@ -871,15 +960,24 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
         return false;
     }
 
+    /** Share of the new RPM reading to use this loop, from the time since the last loop. Call once per loop. */
+    private double shooterRpmFilterAlpha() {
+        long nowNs = System.nanoTime();
+        double dtSec = lastRpmFilterNs == 0 ? 0.035 : (nowNs - lastRpmFilterNs) / 1e9;
+        lastRpmFilterNs = nowNs;
+        return 1.0 - Math.exp(-dtSec / SHOOTER_RPM_FILTER_SEC);
+    }
+
     private void updateShooterRpmFilter() {
         double rawRpm = pollenShooter.getVelocity() * 60.0 / 28.0;
-        pollenFilteredRPM += SHOOTER_RPM_FILTER_ALPHA * (rawRpm - pollenFilteredRPM);
+        pollenRawRPM = rawRpm;
+        pollenFilteredRPM += shooterRpmFilterAlpha() * (rawRpm - pollenFilteredRPM);
     }
 
     private boolean RPM_OK() {
         double commandedRpm = pollenShooterSpeed * 60.0 / 28.0;
-        double tolerance = Math.max(commandedRpm * RPM_TOLERANCE_PERCENT, RPM_TOLERANCE_MIN_FLOOR);
-        boolean inBand = Math.abs(pollenFilteredRPM - commandedRpm) < tolerance;
+        rpmAtTarget = shooterOn && pollenRawRPM >= commandedRpm - FIRST_SHOT_RPM_SLACK;
+        boolean inBand = shooterOn && Math.abs(pollenFilteredRPM - commandedRpm) <= RPM_TOLERANCE;
 
         double nowMs = runtime.milliseconds();
         if (inBand) {
@@ -891,6 +989,173 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
             rpmInBandSinceMs = -1;
             return false;
         }
+    }
+
+    /**
+     * Leaves the flower toward the next point without stopping. Call every loop until it returns true, then go
+     * on with the moveToWaypoint() to that next point (full stop or pass-through): the robot is still moving.
+     * Straight back at the flower heading until the bar is clear (FLOWER_EXIT_BAR_UP_INCHES), then bar STOWED and
+     * off toward the next point still at the flower heading. Done at FLOWER_EXIT_TURN_INCHES: intake off, and the
+     * next move does the turn. Command the flippers in before the first call.
+     */
+    private boolean leaveFlower(double flowerHeadingDegrees, double nextXInches, double nextYInches) {
+        Pose2D pose = pinpoint.getPosition();
+        double xInches = pose.getX(DistanceUnit.INCH);
+        double yInches = pose.getY(DistanceUnit.INCH);
+        if (!flowerExitActive) {
+            flowerExitActive = true;
+            flowerExitBarUp = false;
+            flowerExitStartXInches = xInches;
+            flowerExitStartYInches = yInches;
+        }
+        double movedInches = Math.hypot(xInches - flowerExitStartXInches, yInches - flowerExitStartYInches);
+
+        if (!flowerExitBarUp && movedInches >= FLOWER_EXIT_BAR_UP_INCHES) {
+            flowerExitBarUp = true;
+            flowerBar.setPosition(flowerBarStowedPosition);
+        }
+        if (movedInches >= FLOWER_EXIT_TURN_INCHES) {
+            intake.setPower(0.0);
+            flowerExitActive = false;
+            return true;
+        }
+
+        double towardXInches = nextXInches;
+        double towardYInches = nextYInches;
+        if (!flowerExitBarUp) {
+            double headingRad = Math.toRadians(flowerHeadingDegrees);
+            towardXInches = flowerExitStartXInches - FLOWER_EXIT_AIM_INCHES * Math.cos(headingRad);
+            towardYInches = flowerExitStartYInches - FLOWER_EXIT_AIM_INCHES * Math.sin(headingRad);
+        }
+        moveToWaypoint(flowerHeadingDegrees, towardXInches, towardYInches, 3000, false,
+                PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES);
+        return false;
+    }
+
+    /**
+     * Turns in place to a preset heading. Call every loop until it returns true. Holds the spot where it started.
+     */
+    private boolean turnInPlace(double headingDegrees, double timeoutMs) {
+        if (!aimTurnActive) {
+            aimTurnActive = true;
+            Pose2D pose = pinpoint.getPosition();
+            // If turning would push a corner into a wall, hold a spot just far enough from it instead
+            double headingRad = Math.toRadians(headingDegrees);
+            double limit = WALL_INCHES - WALL_TURN_MARGIN_INCHES
+                    - ROBOT_HALF_SIZE_INCHES * (Math.abs(Math.cos(headingRad)) + Math.abs(Math.sin(headingRad)));
+            aimXInches = Math.max(-limit, Math.min(limit, pose.getX(DistanceUnit.INCH)));
+            aimYInches = Math.max(-limit, Math.min(limit, pose.getY(DistanceUnit.INCH)));
+            aimHeadingDegrees = headingDegrees;
+        }
+        if (moveToWaypoint(aimHeadingDegrees, aimXInches, aimYInches, timeoutMs, true,
+                PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+            aimTurnActive = false;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Shot with camera aim and distance. Call every loop, robot stopped at the preset heading, until it returns true.
+     * Looks at our hive tags, turns once if the aim is off, sets the RPM from the camera distance, then runShot().
+     * Without a good look (or no alliance) it shoots at the preset heading with the Pinpoint distance.
+     */
+    private boolean runCameraShot(double nowMs, double maxRpmWaitMs) {
+        if (cameraShotPhase == 0) {
+            cameraReadings = 0;
+            cameraLastTimestamp = -1;
+            cameraDistanceInches = Double.NaN;
+            cameraPhaseStartMs = nowMs;
+            if (limelight == null || allianceColor.equals("NONE")) {
+                cameraShotResult = "PRESET (no alliance or camera)";
+                cameraShotPhase = 3;
+            } else {
+                cameraShotPhase = 1;
+            }
+        }
+
+        if (cameraShotPhase == 1) {
+            addCameraReading();
+            if (cameraReadings >= CAMERA_READINGS_NEEDED) {
+                double turnDegrees = cameraTurnSumDeg / cameraReadings;
+                double distanceInches = cameraDistanceSumInches / cameraReadings;
+                if (Math.abs(turnDegrees) > CAMERA_MAX_CORRECTION_DEGREES
+                        || Math.abs(distanceInches - targetDistanceInches) > CAMERA_MAX_DISTANCE_DIFF_INCHES) {
+                    cameraShotResult = String.format("PRESET (rejected: turn %.1f, %.1f in)", turnDegrees, distanceInches);
+                    cameraShotPhase = 3;
+                } else {
+                    cameraShotResult = String.format("CAMERA turn %.1f, %.1f in (Pinpoint %.1f)", turnDegrees, distanceInches, targetDistanceInches);
+                    cameraDistanceInches = distanceInches;
+                    if (Math.abs(turnDegrees) >= CAMERA_MIN_CORRECTION_DEGREES) {
+                        cameraTargetHeadingDegrees = pinpoint.getPosition().getHeading(AngleUnit.DEGREES) + turnDegrees;
+                        cameraShotPhase = 2;
+                    } else {
+                        cameraShotPhase = 3;
+                    }
+                }
+                cameraPhaseStartMs = nowMs;
+                return false; // next loop checks the RPM against the new distance before the gate can open
+            } else if (nowMs - cameraPhaseStartMs >= (firstShotStarted ? CAMERA_LOOK_MAX_MS : CAMERA_FIRST_LOOK_MAX_MS)) {
+                cameraShotResult = "PRESET (no good camera reading)";
+                cameraShotPhase = 3;
+                cameraPhaseStartMs = nowMs;
+            }
+        }
+
+        if (cameraShotPhase == 2) {
+            if (!turnInPlace(cameraTargetHeadingDegrees, CAMERA_TURN_TIMEOUT_MS)) {
+                return false;
+            }
+            cameraShotPhase = 3;
+            cameraPhaseStartMs = nowMs;
+        }
+
+        if (cameraShotPhase == 3 && runShot(nowMs, nowMs - cameraPhaseStartMs, maxRpmWaitMs)) {
+            cameraShotPhase = 0;
+            cameraDistanceInches = Double.NaN;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Adds this loop's Limelight picture to the average if it is new, recent, has at least 3 tags and the robot is
+     * still. Math from Match4TeleopPI readLimelight(): getBotpose() is the launcher exit seen from the hive opening.
+     */
+    private void addCameraReading() {
+        if (Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES)) >= CAMERA_MAX_TURN_RATE_DEG_PER_SEC
+                || Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH)) > CAMERA_MAX_SPEED_IN_PER_SEC) {
+            cameraReadings = 0;
+            return;
+        }
+        LLResult llResult = limelight.getLatestResult();
+        if (llResult == null || !llResult.isValid() || llResult.getStaleness() > CAMERA_MAX_AGE_MS
+                || llResult.getTimestamp() == cameraLastTimestamp) {
+            return;
+        }
+        cameraLastTimestamp = llResult.getTimestamp();
+        Pose3D launcherPose = llResult.getBotpose();
+        if (llResult.getBotposeTagCount() < HIVE_RISE_MIN_TAGS || launcherPose == null) {
+            return;
+        }
+        double xMeters = launcherPose.getPosition().x;
+        double yMeters = launcherPose.getPosition().y;
+        double distanceInches = Math.hypot(xMeters, yMeters) * 39.3701;
+        double bearingDegrees = Math.toDegrees(Math.atan2(-yMeters, -xMeters));
+        double turnDegrees = AngleUnit.normalizeDegrees(bearingDegrees - launcherPose.getOrientation().getYaw(AngleUnit.DEGREES));
+
+        if (cameraReadings > 0
+                && (Math.abs(turnDegrees - cameraTurnSumDeg / cameraReadings) > CAMERA_AGREE_DEGREES
+                || Math.abs(distanceInches - cameraDistanceSumInches / cameraReadings) > CAMERA_AGREE_INCHES)) {
+            cameraReadings = 0;
+        }
+        if (cameraReadings == 0) {
+            cameraTurnSumDeg = 0.0;
+            cameraDistanceSumInches = 0.0;
+        }
+        cameraTurnSumDeg += turnDegrees;
+        cameraDistanceSumInches += distanceInches;
+        cameraReadings++;
     }
 
     // Park step number (every path ends here)
@@ -911,7 +1176,7 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
 
             case 1:
                 // 1. First shot at SH1 (= S1, no move first)
-                if (runShot(nowMs, elapsedInStep, FIRST_SHOT_MAX_RPM_WAIT_MS)) {
+                if (runCameraShot(nowMs, FIRST_SHOT_MAX_RPM_WAIT_MS)) {
                     advanceStep();
                 }
                 break;
@@ -969,35 +1234,26 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
                 break;
 
             case 8:
-                // Back out to F2A (pass-through). Once out: intake off, bar STOWED.
-                if (moveToWaypoint(flower2HeadingDegrees, f2aXInches, f2aYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    intake.setPower(0.0);
-                    flowerBar.setPosition(flowerBarStowedPosition);
+                // Out of Flower 2 toward V1, no stop at F2A: straight back 6 in. (bar strut), bar up, then
+                // diagonal. At 12 in. out the next step takes over and turns the robot during the drive.
+                shooterOn = true; // ready for the next shot
+                if (leaveFlower(flower2HeadingDegrees, v1XInches, v1YInches)) {
                     advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
+                } else if (elapsedInStep >= 5000.0) {
                     stopAllDriveMotors(false);
                     intake.setPower(0.0);
                     flowerBar.setPosition(flowerBarStowedPosition);
+                    flowerExitActive = false;
                     advanceStep();
                 }
                 break;
 
-            // ---- 4. F1A -> W3 ----
+            // ---- 4. V1 -> W3 ----
             case 9:
-                // Spin the shooter up now so it's ready for the SH3 shot. No turn in place: the robot
-                // turns to face the back wall during the drive to F1A.
-                shooterOn = true;
-                advanceStep();
-                break;
-
-            case 10:
-                // F1A pass-through
-                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 7000.0) {
-                    advanceStep();
+                // V1 pass-through: keeps clear of the hive corner. Turns to face the back wall on the way.
+                if (moveToWaypoint(v1HeadingDegrees, v1XInches, v1YInches, 5000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
+                        || elapsedInStep >= 7000.0) {
+                    jumpToStep(11);   // straight to W3: F1A isn't needed after V1
                 }
                 break;
 
@@ -1039,12 +1295,12 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
 
             case 14:
                 // Shoot at SH3 (shooter has been on since step 9)
-                if (runShot(nowMs, elapsedInStep, SHOOT_MAX_RPM_WAIT_MS)) {
+                if (runCameraShot(nowMs, SHOOT_MAX_RPM_WAIT_MS)) {
                     advanceStep();
                 }
                 break;
 
-            // ---- 11. W3 -> F1A -> Flower 1 pickup -> F1A ----
+            // ---- 11. W3 -> F1A -> Flower 1 pickup, 12. shoot from Flower 1, park ----
             case 15:
                 // Back out through W3 (pass-through)
                 if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
@@ -1090,59 +1346,68 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
                 break;
 
             case 20:
+                shooterOn = true; // ready for the shot from Flower 1
                 if (cycleFlowerBar(elapsedInStep)) {
                     advanceStep();
                 }
                 break;
 
             case 21:
-                // Stow both flippers. Intake stays on while driving out of the flower.
+                // Stow both flippers and stop 2 in. back from the flower. Bar stays down (it can't be raised until
+                // ~6 in. out). Intake stays on.
                 rightFlipper.setPosition(flipperRightStowedPosition);
                 leftFlipper.setPosition(flipperLeftStowedPosition);
-                advanceStep();
+                if (backOffFromStall(FLOWER_SHOT_BACKOFF_INCHES, FLOWER_BACKOFF_POWER, FLOWER_SHOT_BACKOFF_TIMEOUT_MS)) {
+                    advanceStep();
+                }
                 break;
 
             case 22:
-                // Back out to F1A (pass-through). Once out: intake off, bar STOWED, shooter on for the 2nd SH3 shot.
-                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)
-                        || elapsedInStep >= 5000.0) {
+                // Turn in place to the preset Flower 1 shot heading. No alliance detected: the hive can't be checked - assume up and shoot.
+                if (turnInPlace(flower1ShootHeadingDegrees, AIM_TURN_TIMEOUT_MS)) {
                     intake.setPower(0.0);
-                    flowerBar.setPosition(flowerBarStowedPosition);
-                    shooterOn = true;
-                    advanceStep();
+                    hiveTagsSeenSinceMs = -1;
+                    if (allianceColor.equals("NONE")) {
+                        jumpToStep(24);
+                    } else {
+                        advanceStep();
+                    }
                 }
                 break;
 
-            // ---- 12. W3 -> shoot at SH3 ----
             case 23:
-                // W3 pass-through
-                if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
+                // Hive check: our tags seen -> hive up, shoot. Not seen in time -> hive down: no shot, leave and park.
+                if (hiveRiseDetected()) {
                     advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
-                    advanceStep();
+                } else if (elapsedInStep >= HIVE_CHECK_WAIT_MS) {
+                    hiveDown = true;
+                    shooterOn = false;
+                    jumpToStep(25);
                 }
                 break;
 
             case 24:
-                // SH3
-                if (moveToWaypoint(sh3HeadingDegrees, sh3XInches, sh3YInches, 2000, true, POSITION_TOLERANCE_INCHES, HEADING_TOLERANCE_DEGREES)) {
-                    advanceStep();
-                }
-                if (elapsedInStep >= 5000.0) {
-                    stopAllDriveMotors(false);
+                // Shoot from Flower 1 (shooter has been on since the bar cycling)
+                if (runCameraShot(nowMs, SHOOT_MAX_RPM_WAIT_MS)) {
                     advanceStep();
                 }
                 break;
 
             case 25:
-                // 2nd shot at SH3
-                if (runShot(nowMs, elapsedInStep, SHOOT_MAX_RPM_WAIT_MS)) {
-                    advanceStep();
+                // Out of Flower 1 toward the park spot: straight back 6 in. at the aim heading (bar strut), bar up,
+                // then diagonal. At 12 in. out the park step takes over.
+                if (leaveFlower(aimHeadingDegrees, parkAtP3 ? p3XInches : p2XInches, parkAtP3 ? p3YInches : p2YInches)) {
+                    jumpToStep(STEP_PARK);
+                } else if (elapsedInStep >= 5000.0) {
+                    stopAllDriveMotors(false);
+                    intake.setPower(0.0);
+                    flowerBar.setPosition(flowerBarStowedPosition);
+                    flowerExitActive = false;
+                    jumpToStep(STEP_PARK);
                 }
                 break;
 
-            // ---- 13. W3 -> F1A -> park (hive down joins here at step 26) ----
+            // ---- 13. Hive down at W3: W3 -> F1A -> park ----
             case 26:
                 // W3 pass-through
                 if (moveToWaypoint(w3HeadingDegrees, w3XInches, w3YInches, 3000, false, PASS_THROUGH_POSITION_TOLERANCE_INCHES, PASS_THROUGH_HEADING_TOLERANCE_DEGREES)) {
@@ -1223,7 +1488,8 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
     private void updateShooterSpeed() {
         updateTargetDistance();
         // Distance used for RPM is capped at SHOOTER_RPM_MAX_DISTANCE_INCHES
-        double rpmDistanceInches = Math.min(targetDistanceInches, SHOOTER_RPM_MAX_DISTANCE_INCHES);
+        double shotDistanceInches = Double.isNaN(cameraDistanceInches) ? targetDistanceInches : cameraDistanceInches;
+        double rpmDistanceInches = Math.min(shotDistanceInches, SHOOTER_RPM_MAX_DISTANCE_INCHES);
         double pollenShooterRPM = pollenShooterRPMGain * pollenShooterRPMSlope * rpmDistanceInches + pollenShooterRPMOffset;
         pollenShooterSpeed = (int) (pollenShooterRPM * 28 / 60); // RPM converted to ticks/sec
         if (shooterOn) {
@@ -1282,7 +1548,9 @@ public class Match4Start1NoCheckWeak extends LinearOpMode {
      */
     private boolean runShot(double nowMs, double elapsedInStep, double maxRpmWaitMs) {
         if (gateOpenedAtMs < 0) {
-            if (rpmReady || elapsedInStep >= maxRpmWaitMs) {
+            boolean ready = rpmReady || (!firstShotStarted && rpmAtTarget);
+            if (ready || elapsedInStep >= maxRpmWaitMs) {
+                firstShotStarted = true;
                 pollenGate.setPosition(pollenGateOpen);
                 gateOpenedAtMs = nowMs;
             }

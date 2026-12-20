@@ -60,7 +60,8 @@ import java.util.Locale;
  *           three then a combined check):
  *        a) MEASURE the robot (skipped if saved): start-moving power, speed per power, braking.
  *           The speed per power is used to guess KD for each new KP.
- *        b) REFINE for the FASTEST LONG MOVE (LONG_IN, 30 in). Starts at the Match4 auto values and
+ *        b) REFINE for the LEAST TIME, start to stop: average short move (SHORT_IN) + average long
+ *           move (LONG_IN). Starts at the Match4 auto values and
  *           only tests KP values above them:
  *             1. Time the start values.
  *             2. Raise KP x KP_STEP. At each KP, search for the KD that fits it: too much overshoot
@@ -70,8 +71,8 @@ import java.util.Locale;
  *             4. Try a higher MIN power; keep it only if faster.
  *             5. CONFIRM: time the start values and the winner again, back to back. If the winner is
  *                not clean or not faster, the next best is tried, else the start values are kept.
- *           A run is OK if overshoot is within the limit (long moves MAX_LONG_OVERSHOOT_IN, short
- *           moves MAX_OVERSHOOT_IN) and it is stopped in tolerance within RECOVERY_LIMIT_MS of
+ *           A run is OK if overshoot is within the limit (moves over LONG_MOVE_OVER_IN:
+ *           MAX_LONG_OVERSHOOT_IN, shorter: MAX_OVERSHOOT_IN) and it is stopped in tolerance within RECOVERY_LIMIT_MS of
  *           passing the target. The time includes the recovery.
  *           Control law per axis: power = KP x error - KD x speed (speed toward the target brakes),
  *           MIN floor only while pushing toward the target, capped at MAX.
@@ -155,6 +156,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double STOP_ANG_VEL_DEG_PER_SEC = 8.0;
     public static double SETTLE_DWELL_MS = 150;
     public static double MOVE_TIMEOUT_MS = 6000;
+    public static double DRIVE_LOOP_MS = 35;   // move loop held to this: same as the autos (~30-35 ms), so the gains fit them
 
     // ---------------- Measuring (system ID) ----------------
     public static double RAMP_POWER_PER_SEC = 0.15;  // slow ramp to find the power that starts motion
@@ -196,7 +198,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     public static double PAUSE_BETWEEN_MOVES_MS = 250;
 
     // ---------------- Stability limits ----------------
-    public static double MAX_OVERSHOOT_IN = 0.75;       // short moves
+    public static double LONG_MOVE_OVER_IN = 20.0;      // moves longer than this get the long overshoot limit
+    public static double MAX_OVERSHOOT_IN = 0.5;        // short moves
     public static double MAX_LONG_OVERSHOOT_IN = 1.0;   // long moves
     public static double RECOVERY_LIMIT_MS = 600;       // passing the target -> stopped in tolerance (includes the 150 ms dwell)
     public static double MAX_TURN_OVERSHOOT_DEG = 3.0;
@@ -854,11 +857,12 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         return Math.max(-lim, Math.min(lim, v));
     }
 
-    // ---------- b) refine: fastest long move ----------
+    // ---------- b) refine: fastest short + long move ----------
     /** One course run, judged. */
     private static class Score {
         double[] values;          // the settings that were run
-        double longMs;            // average time of the long moves (what is being minimized)
+        double timeMs;            // average short move + average long move, start to stop (what is being minimized)
+        double shortMs, longMs;   // the two averages
         double overshootUse;      // worst overshoot / its limit (1.0 = at the limit)
         boolean ok, stalled;
     }
@@ -893,14 +897,14 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
         for (MoveResult r : rs) longest = Math.max(longest, r.length);
         Score sc = new Score();
         sc.values = p.clone();
-        double longSum = 0, worstLong = 0, worstShort = 0, recovery = 0, stall = 0, wobble = 0, side = 0, dHeld = 0;
-        int longN = 0, crossings = 0;
+        double longSum = 0, shortSum = 0, worstLong = 0, worstShort = 0, recovery = 0, stall = 0, wobble = 0, side = 0, dHeld = 0;
+        int longN = 0, shortN = 0, crossings = 0;
         boolean timeout = false;
         for (MoveResult r : rs) {
             boolean isLong = r.length > 0.8 * longest;
-            double limit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : (isLong ? MAX_LONG_OVERSHOOT_IN : MAX_OVERSHOOT_IN);
+            double limit = axis == 2 ? MAX_TURN_OVERSHOOT_DEG : (r.length > LONG_MOVE_OVER_IN ? MAX_LONG_OVERSHOOT_IN : MAX_OVERSHOOT_IN);
             if (isLong) { longSum += r.timeMs; longN++; worstLong = Math.max(worstLong, r.overshoot); }
-            else worstShort = Math.max(worstShort, r.overshoot);
+            else { shortSum += r.timeMs; shortN++; worstShort = Math.max(worstShort, r.overshoot); }
             sc.overshootUse = Math.max(sc.overshootUse, r.overshoot / limit);
             recovery = Math.max(recovery, r.recoveryMs);
             crossings = Math.max(crossings, r.crossings);
@@ -913,14 +917,16 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             }
         }
         sc.longMs = longSum / longN;
+        sc.shortMs = shortN > 0 ? shortSum / shortN : 0;
+        sc.timeMs = sc.shortMs + sc.longMs;
         boolean overshot = sc.overshootUse > 1.0 || crossings > 2 || recovery > RECOVERY_LIMIT_MS;
         sc.stalled = !overshot && (timeout || stall > 300);
         sc.ok = !overshot && !sc.stalled && !timeout;
 
         String unit = axis == 2 ? "deg" : "in";
         String line = String.format(Locale.US,
-                "#%d %s | %s: long move %.0f ms, overshoot long %.2f short %.2f %s, recovery %.0f ms, crossings %d, stall %.0f ms, D braking %.0f%% of the approach, %.1fV, %.0f s driven -> %s",
-                refineRuns, what, valuesShort(axis), sc.longMs, worstLong, worstShort, unit, recovery, crossings, stall, dHeld * 100,
+                "#%d %s | %s: time %.0f ms (short %.0f + long %.0f), overshoot long %.2f short %.2f %s, recovery %.0f ms, crossings %d, stall %.0f ms, D braking %.0f%% of the approach, %.1fV, %.0f s driven -> %s",
+                refineRuns, what, valuesShort(axis), sc.timeMs, sc.shortMs, sc.longMs, worstLong, worstShort, unit, recovery, crossings, stall, dHeld * 100,
                 rs.get(0).voltage, axisDrivenMs() / 1000, sc.ok ? "OK" : (sc.stalled ? "STALLED" : "TOO MUCH OVERSHOOT"));
         if (wobble > MAX_HEADING_WOBBLE_DEG || side > MAX_CROSS_TRACK_IN) {
             line += String.format(Locale.US, " (note: heading wobble %.1f deg, side slide %.1f in)", wobble, side);
@@ -932,7 +938,7 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
     }
 
     private static boolean faster(Score a, Score b) {
-        return b == null || a.longMs < b.longMs * (1 - MIN_GAIN);
+        return b == null || a.timeMs < b.timeMs * (1 - MIN_GAIN);
     }
 
     /** Puts the best values so far (never a trial value) on the dashboard and in the progress file. */
@@ -1045,8 +1051,9 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
                     if (c.ok && (!again.ok || faster(c, again))) {
                         confirmed = true;
                         result = w.values;
-                        report.append(String.format(Locale.US, "CONFIRMED: long move %.0f ms -> %.0f ms (%.0f%% less time)\n",
-                                again.longMs, c.longMs, 100 * (1 - c.longMs / again.longMs)));
+                        report.append(String.format(Locale.US, "CONFIRMED: short + long move %.0f ms -> %.0f ms (%.0f%% less time); short %.0f -> %.0f, long %.0f -> %.0f\n",
+                                again.timeMs, c.timeMs, 100 * (1 - c.timeMs / again.timeMs),
+                                again.shortMs, c.shortMs, again.longMs, c.longMs));
                     }
                 }
                 if (again == null) {
@@ -1406,6 +1413,8 @@ public class DriveWaypointTunerV3 extends LinearOpMode {
             tm.addData("Last change", lastChangeText);
             tm.addLine(valuesShort(-1));
             tm.update();
+            double spareMs = now + DRIVE_LOOP_MS - runtime.milliseconds();
+            if (spareMs > 1) sleep((long) spareMs);
         }
         stopDrive();
         double end = runtime.milliseconds();
