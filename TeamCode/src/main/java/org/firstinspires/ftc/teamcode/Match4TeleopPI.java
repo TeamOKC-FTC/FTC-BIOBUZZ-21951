@@ -958,14 +958,14 @@ public class Match4TeleopPI extends Match4Common {
         launcherX += llOffsetX;
         launcherY += llOffsetY;
 
-        // Distance to Hive 1 (-12.75, -16.84)
+        // Distance to Hive 1 (positions are in Match4Constants)
         double hive1X = HIVE1_X_INCHES;
         double hive1Y = HIVE1_Y_INCHES;
         double dx1 = launcherX - hive1X;
         double dy1 = launcherY - hive1Y;
         double dist1Sq = dx1 * dx1 + dy1 * dy1;
 
-        // Distance to Hive 2 (-12.75, +16.84)
+        // Distance to Hive 2
         double hive2X = HIVE2_X_INCHES;
         double hive2Y = HIVE2_Y_INCHES;
         double dx2 = launcherX - hive2X;
@@ -1046,9 +1046,10 @@ public class Match4TeleopPI extends Match4Common {
         double ppLauncherY = robotY + laucherToRobotCenterX * Math.sin(robotHeadingRad) + laucherToRobotCenterY * Math.cos(robotHeadingRad);
 
         // Hive opening the Limelight is looking at: the one nearest the corrected Pinpoint position.
-        // Both openings are at X = -12.75, so the nearest one is picked by the sign of Y.
-        double hiveX = -12.75;
-        double hiveY = (ppLauncherY + llOffsetY) < 0 ? -16.84 : 16.84;
+        // Both openings are at the same X, so the nearest one is picked by the sign of Y.
+        boolean nearHive1 = (ppLauncherY + llOffsetY) < 0;
+        double hiveX = nearHive1 ? HIVE1_X_INCHES : HIVE2_X_INCHES;
+        double hiveY = nearHive1 ? HIVE1_Y_INCHES : HIVE2_Y_INCHES;
 
         // The launcher faces the back of the robot (robot heading + 180 deg). Turning it by turnDegrees
         // points it at the hive, so the field direction from the launcher exit to the hive is:

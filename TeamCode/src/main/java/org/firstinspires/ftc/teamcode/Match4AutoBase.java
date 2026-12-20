@@ -186,7 +186,7 @@ public abstract class Match4AutoBase extends Match4Common {
     private boolean aimTurnActive = false;
 
     // Camera aim and distance for every shot (runCameraShot). First shot: done while the launcher spins up. Same Limelight math and
-    // limits as Match4TeleopPI. One look and one correction turn per shot; no good look = preset heading and
+    // limits as Match4TeleopPI, except the driving speed (3 in/s here, 6 there) and turning speed (10 deg/s here, 20 there). One look and one correction turn per shot; no good look = preset heading and
     // Pinpoint distance.
     private static final int    CAMERA_READINGS_NEEDED = 3;        // pictures in a row that must agree, then averaged
     private static final double CAMERA_AGREE_DEGREES = 2.0;        // a picture farther off than this starts the count over (hive still moving)
@@ -194,8 +194,8 @@ public abstract class Match4AutoBase extends Match4Common {
     private static final double CAMERA_LOOK_MAX_MS = 400;          // give up on the camera after this long
     private static final double CAMERA_FIRST_LOOK_MAX_MS = 1000;   // same for the first shot: the launcher is still spinning up, and the pipeline was just switched
     private static final double CAMERA_MAX_AGE_MS = 100;           // older pictures are ignored
-    private static final double CAMERA_MAX_TURN_RATE_DEG_PER_SEC = 20.0;
-    private static final double CAMERA_MAX_SPEED_IN_PER_SEC = 6.0;
+    private static final double CAMERA_MAX_TURN_RATE_DEG_PER_SEC = 10.0; // same for turning (was 20.0, 12-20)
+    private static final double CAMERA_MAX_SPEED_IN_PER_SEC = 3.0; // pictures taken while driving faster than this are ignored (was 6.0, 12-20)
     private static final double CAMERA_MIN_CORRECTION_DEGREES = 2.0;  // closer than this: shoot without turning
     private static final double CAMERA_MAX_CORRECTION_DEGREES = 10.0; // more than this: bad reading, use the preset
     private static final double CAMERA_MAX_DISTANCE_DIFF_INCHES = 12.0; // camera and Pinpoint distance farther apart than this: bad reading
@@ -1097,14 +1097,14 @@ public abstract class Match4AutoBase extends Match4Common {
         double launcherX = robotX + laucherToRobotCenterX * Math.cos(robotHeading) - laucherToRobotCenterY * Math.sin(robotHeading);
         double launcherY = robotY + laucherToRobotCenterX * Math.sin(robotHeading) + laucherToRobotCenterY * Math.cos(robotHeading);
 
-        // Distance to Hive 1 (-12.75, -16.84)
+        // Distance to Hive 1 (positions are in Match4Constants)
         double hive1X = HIVE1_X_INCHES;
         double hive1Y = HIVE1_Y_INCHES;
         double dx1 = launcherX - hive1X;
         double dy1 = launcherY - hive1Y;
         double dist1Sq = dx1 * dx1 + dy1 * dy1;
 
-        // Distance to Hive 2 (-12.75, +16.84)
+        // Distance to Hive 2
         double hive2X = HIVE2_X_INCHES;
         double hive2Y = HIVE2_Y_INCHES;
         double dx2 = launcherX - hive2X;
