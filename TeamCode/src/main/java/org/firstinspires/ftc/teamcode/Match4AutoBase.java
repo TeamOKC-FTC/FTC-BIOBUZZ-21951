@@ -523,9 +523,18 @@ public abstract class Match4AutoBase extends Match4Common {
 
     private void updateTelemetry(String status) {
         Pose2D pose = pinpoint.getPosition();
+        if (!isStarted()) {
+            // INIT menu first, so the drive team can't miss it (12-20)
+            telemetry.addLine("===== INIT MENU (gamepad1) =====");
+            telemetry.addData("PARK", parkAtP3 ? ">> P3 <<" : ">> P2 <<");
+            telemetry.addLine("dpad UP = P3      dpad DOWN = P2");
+            telemetry.addLine("================================");
+        }
         telemetry.addData("Status", status);
         telemetry.addData("Alliance", allianceColor);
-        telemetry.addData("Park", parkAtP3 ? "P3   (dpad DOWN = P2)" : "P2   (dpad UP = P3)");
+        if (isStarted()) {
+            telemetry.addData("Park", parkAtP3 ? "P3" : "P2");
+        }
         telemetry.addData("LED", ledState);
         telemetry.addData("X (in)", pose.getX(DistanceUnit.INCH));
         telemetry.addData("Y (in)", pose.getY(DistanceUnit.INCH));
