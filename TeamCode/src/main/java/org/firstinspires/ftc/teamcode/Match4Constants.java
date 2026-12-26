@@ -70,8 +70,8 @@ public final class Match4Constants {
 
     // ---- Defense shield servo positions (servo "defenseServo", only used in TeleOp) ----
     //   Placeholders: TUNE on the robot.
-    public static final double defenseShieldStowedPosition=0.0;
-    public static final double defenseShieldDeployedPosition=.45;
+    public static final double defenseShieldStowedPosition=0.14;
+    public static final double defenseShieldDeployedPosition=0.51;
 
     // ---- Flower bar servo positions ----
     //   TUNE with Match3FlowerBarTunerV3 (now in TeamCode/archive). Lower servo value = bar higher.
