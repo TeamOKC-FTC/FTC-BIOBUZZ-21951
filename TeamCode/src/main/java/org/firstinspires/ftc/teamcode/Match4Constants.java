@@ -20,8 +20,8 @@ public final class Match4Constants {
 
     // ---- Launcher speed, pollen and nectar (nectar is only used in TeleOp) ----
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
-    public static final double pollenShooterRPMSlope = 3.3;   // was 3.3 (12-20 auto testing); 3.0 (12-17 auto testing) 3.3 with new 68 deg
-    public static final double pollenShooterRPMOffset = 2400.0;  // 2575 RPM at 40 in (was 2496.3 = 2628 RPM at 40 in, 12-20 auto testing)
+    public static final double pollenShooterRPMSlope = 3.7333;   // fit to 2494 RPM at 39.5 in and 2466 RPM at 32 in (was 3.3)
+    public static final double pollenShooterRPMOffset = 2346.53;  // same fit (was 2400.0)
     public static final double nectarShooterRPMSlope = 3.6;
     public static final double nectarShooterRPMOffset = 2570;  // ~2700 RPM at 36 in (nectar needs higher RPM than pollen; was 2441.3 with slope 3.3)
     public static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
