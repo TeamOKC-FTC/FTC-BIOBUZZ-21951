@@ -20,8 +20,8 @@ public final class Match4Constants {
 
     // ---- Launcher speed, pollen and nectar (nectar is only used in TeleOp) ----
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
-    public static final double pollenShooterRPMSlope = 3.0;   // was 3.3 (12-20 auto testing)
-    public static final double pollenShooterRPMOffset = 2455.0;  // 2575 RPM at 40 in (was 2496.3 = 2628 RPM at 40 in, 12-20 auto testing)
+    public static final double pollenShooterRPMSlope = 3.3;   // was 3.3 (12-20 auto testing); 3.0 (12-17 auto testing) 3.3 with new 68 deg
+    public static final double pollenShooterRPMOffset = 2400.0;  // 2575 RPM at 40 in (was 2496.3 = 2628 RPM at 40 in, 12-20 auto testing)
     public static final double nectarShooterRPMSlope = 3.6;
     public static final double nectarShooterRPMOffset = 2570;  // ~2700 RPM at 36 in (nectar needs higher RPM than pollen; was 2441.3 with slope 3.3)
     public static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
@@ -71,7 +71,7 @@ public final class Match4Constants {
     // ---- Defense shield servo positions (servo "defenseServo", only used in TeleOp) ----
     //   Placeholders: TUNE on the robot.
     public static final double defenseShieldStowedPosition=0.0;
-    public static final double defenseShieldDeployedPosition=1.0;
+    public static final double defenseShieldDeployedPosition=.45;
 
     // ---- Flower bar servo positions ----
     //   TUNE with Match3FlowerBarTunerV3 (now in TeamCode/archive). Lower servo value = bar higher.

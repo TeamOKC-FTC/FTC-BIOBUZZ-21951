@@ -107,11 +107,12 @@ public class NectarRampGateTest extends LinearOpMode {
             log = new BufferedWriter(new FileWriter(file));
             log.write(String.format(Locale.US,
                     "# GATE_CLOSED=%.3f GATE_OPEN=%.3f OPEN_TRIGGER=%d OPEN_DELAY_MS=%.0f CLOSE_DELAY_MS=%.0f OPEN_TIMEOUT_MS=%.0f "
-                            + "PRESENT_MM=%.0f PRESENT_RISE=%.3f NECTAR_MIN_VOTES=%d LOOP_MS=%.0f\n",
+                            + "PRESENT_MM=%.0f PRESENT_RISE=%.3f NECTAR_MIN_VOTES=%d RED_BY_ELIMINATION=%b RED_MIN_READINGS=%d LOOP_MS=%.0f\n",
                     NectarRampGate.GATE_CLOSED, NectarRampGate.GATE_OPEN, NectarRampGate.OPEN_TRIGGER,
                     NectarRampGate.OPEN_DELAY_MS,
                     NectarRampGate.CLOSE_DELAY_MS, NectarRampGate.OPEN_TIMEOUT_MS, NectarRampGate.PRESENT_MM,
-                    NectarRampGate.PRESENT_RISE, NectarRampGate.NECTAR_MIN_VOTES, LOOP_MS));
+                    NectarRampGate.PRESENT_RISE, NectarRampGate.NECTAR_MIN_VOTES, NectarRampGate.RED_BY_ELIMINATION,
+                    NectarRampGate.RED_MIN_READINGS, LOOP_MS));
             log.write(NectarRampGate.LOG_HEADER + "\n");
         } catch (IOException e) {
             log = null;

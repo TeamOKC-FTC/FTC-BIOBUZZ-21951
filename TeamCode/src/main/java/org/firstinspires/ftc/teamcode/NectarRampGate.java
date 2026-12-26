@@ -1,6 +1,5 @@
 package org.firstinspires.ftc.teamcode;
 
-import android.graphics.Color;
 
 import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.hardware.broadcom.BroadcomColorSensor;
@@ -44,6 +43,10 @@ import java.util.Locale;
  *      Two touching nectar are split by the dip in distance between them (see SPLIT_*): the ball
  *      reads close, then far for SPLIT_FAR_READINGS readings, then close again, at least
  *      SPLIT_MIN_MS after the first closest point. Each part needs its own NECTAR_MIN_VOTES.
+ *      RED NECTAR BY ELIMINATION (wall sensor only): red nectar reads gray at the wall sensor (dim red
+ *      on the cyan wall background, tested 12-25: hue 60-170, sat 0.1-0.3, never a vote). So a ball
+ *      present for RED_MIN_READINGS readings with NO pollen and NO blue votes counts as red nectar.
+ *      Any pollen vote vetoes it (every pollen tested voted POLLEN from its first reading).
  *   2. OPEN_DELAY_MS ("Y") after the open trigger, the gate opens. A long delay (~1000 ms from the
  *      back edge) lets a pollen ahead of the nectar fall through the ramp center first (pollen < 1 s);
  *      with a short delay, check that POLLEN LEAKS stays 0.
@@ -130,6 +133,8 @@ public class NectarRampGate {
     public static double RED_HUE_MAX = 30;
     public static int    NECTAR_MIN_VOTES = 3;    // nectar needs this many blue/red readings (real nectar: 5-9)
     public static int    POLLEN_MIN_VOTES = 2;    // (gate sensor) pollen readings to report a leak
+    public static boolean RED_BY_ELIMINATION = true; // wall sensor: present, no pollen + no blue votes = red nectar
+    public static int    RED_MIN_READINGS = 3;    // ...after this many no-vote readings (red 12-25: 6-7 per pass)
     // ---------------------------------------------------------------------
 
     private static final int NONE = 0, POLLEN = 1, NECTAR = 2;
@@ -165,8 +170,8 @@ public class NectarRampGate {
 
     public NectarRampGate(HardwareMap hardwareMap) {
         gate = hardwareMap.get(Servo.class, "nectarHopperGateServo");
-        wall = new BallSensor(hardwareMap.get(RevColorSensorV3.class, "wallColorSensor"), true);
-        gateSensor = new BallSensor(hardwareMap.get(RevColorSensorV3.class, "gateColorSensor"), false);
+        wall = new BallSensor(hardwareMap.get(RevColorSensorV3.class, "wallColorSensor"), true, true);
+        gateSensor = new BallSensor(hardwareMap.get(RevColorSensorV3.class, "gateColorSensor"), false, false);
         gate.setPosition(GATE_CLOSED);
     }
 
@@ -179,7 +184,7 @@ public class NectarRampGate {
         for (double backEdgeMs : wall.nectarDone) {
             wallNectar++;
             nectarQueue.add(backEdgeMs);
-            event(nowMs, "wall: NECTAR");
+            event(nowMs, wall.lastWasRed ? "wall: RED NECTAR (no pollen/blue)" : "wall: NECTAR");
         }
         if (wall.ballEntered) wallBalls++;
         if (wall.splitNow) wallSplits++;
@@ -311,6 +316,7 @@ public class NectarRampGate {
     private static class BallSensor {
         private final RevColorSensorV3 sensor;
         private final boolean splitBalls;
+        private final boolean redByElimination;
 
         // Results of the last update()
         boolean ballEntered = false;      // first reading of a new ball (front edge)
@@ -321,6 +327,7 @@ public class NectarRampGate {
         boolean leftPollen = false;       // ...had POLLEN_MIN_VOTES pollen readings (pollen never reads blue)
         boolean splitNow = false;         // two touching balls were just split
         final ArrayList<Double> nectarDone = new ArrayList<>(); // back-edge times of nectar finished now
+        boolean lastWasRed = false;       // the last nectar queued was red by elimination
 
         boolean inView = false;
         private boolean bgReady = false;
@@ -336,6 +343,7 @@ public class NectarRampGate {
 
         // Current part of the ball (for splitting touching balls)
         private int segNectarVotes = 0;
+        private int segPollenVotes = 0, segNoVoteReadings = 0; // for red by elimination
         private boolean segQueued = false; // this part was already queued when confirmed (OPEN_TRIGGER = 1)
         private int splitPhase = 0;       // 0 = not close yet, 1 = close, 2 = in the gap after a ball
         private double segMinDist = 999, segMinMs = 0;
@@ -350,9 +358,10 @@ public class NectarRampGate {
         private boolean present;
         private int vote;
 
-        BallSensor(RevColorSensorV3 sensor, boolean splitBalls) {
+        BallSensor(RevColorSensorV3 sensor, boolean splitBalls, boolean redByElimination) {
             this.sensor = sensor;
             this.splitBalls = splitBalls;
+            this.redByElimination = redByElimination;
             // New color reading every 25 ms and distance every 12.5 ms (default is 100 ms)
             BroadcomColorSensor.Parameters params = sensor.getParameters().clone();
             params.lightSensorMeasRate = BroadcomColorSensor.LSMeasurementRate.R25ms;
@@ -395,6 +404,24 @@ public class NectarRampGate {
             return Math.max(0f, Math.min(1f, v));
         }
 
+        /** Hue (0-360) and saturation (0-1) from the 0-1 color values, same math as
+         *  Color.colorToHSV but without rounding to 0-255 first (the wall sensor reads
+         *  dim, so that rounding destroyed red nectar's color). */
+        private void setHueSat(double r, double g, double b) {
+            double max = Math.max(r, Math.max(g, b));
+            double min = Math.min(r, Math.min(g, b));
+            double range = max - min;
+            sat = max > 0 ? range / max : 0;
+            if (range <= 0) { hue = 0; return; }
+            double h;
+            if (max == r)      h = (g - b) / range;
+            else if (max == g) h = 2 + (b - r) / range;
+            else               h = 4 + (r - g) / range;
+            h *= 60;
+            if (h < 0) h += 360;
+            hue = h;
+        }
+
         void update(double t) {
             ballEntered = false;
             centerPassed = false;
@@ -411,10 +438,7 @@ public class NectarRampGate {
                 dist = sensor.getDistance(DistanceUnit.MM);
             }
             alpha = c.alpha;
-            float[] hsv = new float[3];
-            Color.colorToHSV(c.toColor(), hsv);
-            hue = hsv[0];
-            sat = hsv[1];
+            setHueSat(c.red, c.green, c.blue);  // full precision (no 0-255 rounding)
 
             if (!bgReady) {
                 bgAlpha = alpha;
@@ -461,15 +485,20 @@ public class NectarRampGate {
 
             if (present) {
                 lastPresentMs = t;
-                if (vote == POLLEN) pollenVotes++;
+                if (vote == POLLEN) {
+                    pollenVotes++;
+                    segPollenVotes++;
+                }
+                if (vote == NONE) segNoVoteReadings++;
                 if (vote == NECTAR) {
                     nectarVotes++;
                     segNectarVotes++;
-                    // OPEN_TRIGGER = 1: queue the nectar as soon as it is confirmed (not at its back edge)
-                    if (OPEN_TRIGGER == 1 && !segQueued && segNectarVotes >= NECTAR_MIN_VOTES) {
-                        segQueued = true;
-                        nectarDone.add(t);
-                    }
+                }
+                // OPEN_TRIGGER = 1: queue the nectar as soon as it is confirmed (not at its back edge)
+                if (OPEN_TRIGGER == 1 && !segQueued && segIsNectar()) {
+                    segQueued = true;
+                    lastWasRed = segNectarVotes < NECTAR_MIN_VOTES;
+                    nectarDone.add(t);
                 }
                 if (t - startMs >= STUCK_MS) {
                     // Something parked in view: it becomes the background
@@ -495,6 +524,8 @@ public class NectarRampGate {
             centerReported = false;
             backReported = false;
             segNectarVotes = 0;
+            segPollenVotes = 0;
+            segNoVoteReadings = 0;
             segQueued = false;
             splitPhase = 0;
             farCount = 0;
@@ -535,6 +566,8 @@ public class NectarRampGate {
                             finishSegment(gapPeakMs);
                             splitNow = true;
                             segNectarVotes = 0;
+                            segPollenVotes = 0;
+                            segNoVoteReadings = 0;
                         }
                         splitPhase = 1;
                         segMinDist = dist;
@@ -547,8 +580,19 @@ public class NectarRampGate {
 
         // A nectar part of a ball has finished: report it with its back-edge time
         private void finishSegment(double backEdgeMs) {
-            if (!segQueued && segNectarVotes >= NECTAR_MIN_VOTES) nectarDone.add(backEdgeMs);
+            if (!segQueued && segIsNectar()) {
+                lastWasRed = segNectarVotes < NECTAR_MIN_VOTES;
+                nectarDone.add(backEdgeMs);
+            }
             segQueued = false;
+        }
+
+        // This part of the ball is nectar: enough blue/red votes, or (wall sensor) red by elimination:
+        // RED_MIN_READINGS no-vote readings and not a single pollen or blue/red vote
+        private boolean segIsNectar() {
+            if (segNectarVotes >= NECTAR_MIN_VOTES) return true;
+            return redByElimination && RED_BY_ELIMINATION && segPollenVotes == 0 && segNectarVotes == 0
+                    && segNoVoteReadings >= RED_MIN_READINGS;
         }
 
         // The back edge has passed: if no center was found, report that too (backup)
