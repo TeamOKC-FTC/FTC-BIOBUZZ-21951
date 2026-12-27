@@ -70,7 +70,7 @@ public class Match4Start1NoCheckWeak extends Match4AutoBase {
             // ---- 2. Flower 2 pickup ----
             case 2:
                 // F2A: precise full stop, so the drive into the flower is straight in. Bar stays STOWED.
-                if (moveToWaypoint(flower2HeadingDegrees, f2aXInches, f2aYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flower2HeadingDegrees, f2aXInches, f2aYInches, 5000, true, FLOWER_APPROACH_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 8000.0) {
@@ -186,7 +186,7 @@ public class Match4Start1NoCheckWeak extends Match4AutoBase {
             // ---- 4. Flower 1 pickup, shot from Flower 1, park ----
             case 16:
                 // F1A: precise full stop, so the drive into the flower is straight in. Bar stays STOWED.
-                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, true, FLOWER_APPROACH_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 8000.0) {

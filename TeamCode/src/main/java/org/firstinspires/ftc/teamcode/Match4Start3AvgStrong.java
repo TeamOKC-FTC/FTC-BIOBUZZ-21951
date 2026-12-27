@@ -106,7 +106,7 @@ public class Match4Start3AvgStrong extends Match4AutoBase {
             // ---- 3. F1A -> Flower 1 pickup, 4. shoot from Flower 1, park ----
             case 5:
                 // F1A: precise full stop, so the drive into the flower is straight in. Bar stays STOWED.
-                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, true, PRECISE_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
+                if (moveToWaypoint(flower1HeadingDegrees, f1aXInches, f1aYInches, 5000, true, FLOWER_APPROACH_POSITION_TOLERANCE_INCHES, PRECISE_HEADING_TOLERANCE_DEGREES)) {
                     advanceStep();
                 }
                 if (elapsedInStep >= 8000.0) {

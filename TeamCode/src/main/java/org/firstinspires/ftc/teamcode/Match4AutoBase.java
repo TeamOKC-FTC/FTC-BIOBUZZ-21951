@@ -94,14 +94,15 @@ public abstract class Match4AutoBase extends Match4Common {
     // Flower approach points are this far short of the flower entry (the drive-in goes the rest of the way)
     protected static final double FLOWER_APPROACH_OFFSET_INCHES = 14.0;
 
-    // Flower 2 entry (no step drives here: F2A is offset from it). Robot center 3 in. right of the flower center
-    // (both flowers; was 2 in., 12-20: pollen sometimes missed the right end of the flower bar).
+    // Flower 2 entry (no step drives here: F2A is offset from it). Robot center 2 in. right of the flower center
+    // (both flowers; was 1.5 in., then 2.5 in. 12-20: pollen sometimes missed the right end of the flower bar;
+    // 2.0 in. 12-26: at 2.5 the Start1 autos hit Flower 1 with the flower bar strut).
     protected static final double flower2XInches = -60.0-2.0;                // -62
-    protected static final double flower2YInches = -24.0+2.5;                // -21.5 (was -22.5, 12-20)
+    protected static final double flower2YInches = -24.0+2.0;                // -22 (was -21.5 12-20, -22.5 before)
     protected static final double flower2HeadingDegrees = 180.0;
     // F2A: Flower 2 approach and back-out
     protected static final double f2aXInches = flower2XInches + FLOWER_APPROACH_OFFSET_INCHES;   // -48
-    protected static final double f2aYInches = flower2YInches;                                   // -21.5
+    protected static final double f2aYInches = flower2YInches;                                   // -22
 
     // SH2 = HC2: Start 2 shoot position + hive check (same as Match3Start2FlowerAutonomousV3)
     protected static final double sh2XInches = (-18.5-1.0-9.0) - 1.0;        // -29.5
@@ -120,15 +121,15 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double v1HeadingDegrees = 90.0;
 
     // Flower 1 entry (no step drives here: F1A is offset from it)
-    protected static final double flower1XInches = -24.0+2.5;                // -21.5 (was -22.5, 12-20)
+    protected static final double flower1XInches = -24.0+2.0;                // -22 (was -21.5 12-20, -22.5 before)
     protected static final double flower1YInches = 59.0+2.0;                 // 61
     protected static final double flower1HeadingDegrees = 90.0;
     protected static final double flower1ShootHeadingDegrees = 103.5;        // (was 105.0 for X -22.5, 12-20) aim for the shot from Flower 1 (calculated, tune on the field)
     // SHF1: same spot as the shot after the Flower 1 gather (1 in. back), for driving there with the bar stowed
-    protected static final double shf1XInches = flower1XInches;              // -21.5
+    protected static final double shf1XInches = flower1XInches;              // -22
     protected static final double shf1YInches = 53.5;                        // (was 52.5, 12-20) robot center is ~54.75 in the flower, minus the back-outs
     // F1A: Flower 1 approach and back-out
-    protected static final double f1aXInches = flower1XInches;                                   // -21.5
+    protected static final double f1aXInches = flower1XInches;                                   // -22
     protected static final double f1aYInches = flower1YInches - FLOWER_APPROACH_OFFSET_INCHES;   // 47
 
     // W3: Start 3 off-wall / approach to SH3 (pass-through)
@@ -290,6 +291,10 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double HEADING_TOLERANCE_DEGREES = 2.0;
     protected static final double PRECISE_POSITION_TOLERANCE_INCHES = 1.0;
     protected static final double PRECISE_HEADING_TOLERANCE_DEGREES = 1.5;
+    // F1A / F2A full stops: the drive-in after them is open loop (straight ahead until stalled), so any sideways
+    // error here goes straight into the flower. Tighter position only; heading stays PRECISE (1.5 deg is only
+    // ~0.37 in. sideways over the 14 in. drive-in). 12-26, TEST: if the stop hunts or is slow, try 0.75.
+    protected static final double FLOWER_APPROACH_POSITION_TOLERANCE_INCHES = 0.5;
     protected static final double PASS_THROUGH_POSITION_TOLERANCE_INCHES = 3.0; // radius: how early to go on to the next point
     protected static final double PASS_THROUGH_HEADING_TOLERANCE_DEGREES = 5.0; // only sets the turn's zero-power band (half of this)
 
