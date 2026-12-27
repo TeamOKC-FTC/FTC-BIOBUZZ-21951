@@ -199,9 +199,9 @@ public abstract class Match4AutoBase extends Match4Common {
     private static final double CAMERA_MAX_TURN_RATE_DEG_PER_SEC = 10.0; // same for turning (was 20.0, 12-20)
     private static final double CAMERA_MAX_SPEED_IN_PER_SEC = 3.0; // pictures taken while driving faster than this are ignored (was 6.0, 12-20)
     private static final double CAMERA_MIN_CORRECTION_DEGREES = 2.0;  // closer than this: shoot without turning
-    private static final double CAMERA_MAX_CORRECTION_DEGREES = 10.0; // more than this: bad reading, use the preset
+    private static final double CAMERA_MAX_CORRECTION_DEGREES = 15.0; // more than this: bad reading, use the preset (was 10.0, 12-27: S1/SH1/SH3 presets start ~5 deg off)
     private static final double CAMERA_MAX_DISTANCE_DIFF_INCHES = 12.0; // camera and Pinpoint distance farther apart than this: bad reading
-    private static final double CAMERA_TURN_TIMEOUT_MS = 1000;
+    private static final double CAMERA_TURN_TIMEOUT_MS = 1500;    // (was 1000, 12-27: room for a 15 deg turn that also backs off the wall)
     private static final double WALL_INCHES = 71.0;                // field center to wall
     private static final double ROBOT_HALF_SIZE_INCHES = 9.0;
     private static final double WALL_TURN_MARGIN_INCHES = 0.5;     // extra room between a turning corner and the wall
