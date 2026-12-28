@@ -301,11 +301,11 @@ public class Match4TeleopPI extends Match4Common {
             allianceFromAuto = true;
             selectAlliancePipeline();
             PoseStorage.hasValidPose = false; // Reset so next un-linked run defaults
-            initStatus = "Initialized - Loaded Pose from Autonomous";
+            initStatus = "Init - pose from Auto";
         } else {
             // Default Start 1 Position (-9.5 in, -62.0 in, -90.0 deg)
             startPose = new Pose2D(DistanceUnit.INCH, -9.5, -62.0, AngleUnit.DEGREES, -90.0);
-            initStatus = "Initialized - Using Default Start 1 Position";
+            initStatus = "Init - default Start 1 pose";
         }
 
         targetHeading = startPose.getHeading(AngleUnit.RADIANS);
@@ -643,26 +643,26 @@ public class Match4TeleopPI extends Match4Common {
         }
 
         // ---- Driver view ----
+        // Screen budget (12-28): the Driver Hub shows ~18 rows of ~48 characters ("Key : value"); longer lines wrap.
+        // Every driver-view line below fits one row: 15 rows.
         telemetry.addData("Status", status);
-        telemetry.addData("Alliance / Aim", "%s%s   aim %s   tags %s", allianceColor,
-                allianceFromAuto ? " (Auto)" : "", aimMethod, limelightStatus);
-        telemetry.addData("Target dist", "%.1f in", targetDistanceInches);
-        telemetry.addData("Pollen RPM", "cmd %d  actual %.0f  gain %.2f", pollenCmdRpm, pollenFilteredShooterRpm, pollenShooterRPMGain);
-        telemetry.addData("Nectar RPM", "cmd %d  actual %.0f  gain %.2f", nectarCmdRpm, nectarFilteredShooterRpm, nectarShooterRPMGain);
+        telemetry.addData("Alliance / Aim", "%s%s   aim %s", allianceColor, allianceFromAuto ? " (Auto)" : "", aimMethod);
+        telemetry.addData("Target dist", "%.1f in   LL %s", targetDistanceInches, limelightStatus);
+        telemetry.addData("Pollen RPM", "cmd %d  act %.0f  gain %.2f", pollenCmdRpm, pollenFilteredShooterRpm, pollenShooterRPMGain);
+        telemetry.addData("Nectar RPM", "cmd %d  act %.0f  gain %.2f", nectarCmdRpm, nectarFilteredShooterRpm, nectarShooterRPMGain);
         Pose2D pose = pinpoint.getPosition();
-        telemetry.addData("Pose", "X %.1f  Y %.1f in   heading %.1f deg",
+        telemetry.addData("Pose", "X %.1f  Y %.1f  H %.1f",
                 pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH), pose.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         telemetry.addData("Reseed", reseedStatus);
         telemetry.addData("Shield", defenseServo == null ? "NOT CONFIGURED" : defenseShieldStowed ? "STOWED" : "DEPLOYED");
         telemetry.addData("Heading target / goal", "%.1f / %.1f deg",
                 Math.toDegrees(targetHeading), Math.toDegrees(goalHeading));
-        telemetry.addData("Status LED", "%s   balls %d (pollen %d  nectar %d)   aim %s",
-                statusLed == null ? "NOT CONFIGURED" : ledState, pollenCount + nectarCount, pollenCount, nectarCount,
-                ledAimReady ? "OK" : "--");
+        telemetry.addData("Status LED", "%s   aim %s", statusLed == null ? "NOT CONFIGURED" : ledState, ledAimReady ? "OK" : "--");
+        telemetry.addData("Balls", "%d (pollen %d  nectar %d)", pollenCount + nectarCount, pollenCount, nectarCount);
         telemetry.addData("Turn hold","%s   pwr %.3f   I %.3f", headingSettled ? "SETTLED" : "CORRECTING", lastYaw, headingI);
-        telemetry.addData("LL offset", "X %.1f  Y %.1f in   (%d updates)", llOffsetX, llOffsetY, llOffsetUpdates);
-        telemetry.addData("Loop", "work avg %.1f  max %.1f ms   slow %d of %d", avgWorkMs, maxWorkMs, slowLoops, loopCount);
+        telemetry.addData("LL offset", "X %.1f  Y %.1f in  (%d upd)", llOffsetX, llOffsetY, llOffsetUpdates);
+        telemetry.addData("Loop", "avg %.1f  max %.1f ms  slow %d/%d", avgWorkMs, maxWorkMs, slowLoops, loopCount);
 
         // ---- Engineering lines ----
         if (DEBUG_TELEMETRY) {
@@ -725,7 +725,7 @@ public class Match4TeleopPI extends Match4Common {
         llOffsetY = 0;
         llOffsetUpdates = 0;
 
-        reseedStatus = String.format(java.util.Locale.US, "DONE - was off X %.1f  Y %.1f in  %.1f deg",
+        reseedStatus = String.format(java.util.Locale.US, "DONE, was off X %.1f Y %.1f H %.1f",
                 old.getX(DistanceUnit.INCH) - RESEED_X_INCHES, old.getY(DistanceUnit.INCH) - RESEED_Y_INCHES,
                 AngleUnit.normalizeDegrees(old.getHeading(AngleUnit.DEGREES) - RESEED_HEADING_DEGREES));
         gamepad1.rumble(500);

@@ -117,7 +117,7 @@ Measured from "gather done" to "parked" (steps 21-25, 40):
 4. Bar down waits (steps 3, 17): 0.5 s each; the bar could start down during the approach.
 5. CAMERA_MIN_CORRECTION_DEGREES 2.0 -> ~1.5 would fix the two 1.7 deg shots (costs ~0.3 - 0.5 s each).
 
-## 7. Code changes today (committed 12-27, not robot tested)
+## 7. Code changes 12-27 (committed 12-27, not robot tested; 12-28 changes in section 10)
 
 1. `shf1YInches` 53.5 -> 56.0 (intake end was ~4 in from Flower 1; now ~1.5 in).
 2. `RPM_TOLERANCE` 20 -> 35 (launchers settle ~25 RPM high; TeleOp green LED rarely solid). Also used by the autos.
@@ -155,9 +155,10 @@ Steady RPM error, robot still (smoothed RPMActual vs RPMcommand):
   surging when the ball load drops away, not F. An I term would likely make it worse.
 - RPM_TOLERANCE 35 covers both runs. Keep it.
 
-Idea for later (not coded): slow RPM trim in our own code. Only while the wheel is steady and no balls
+Idea for later (not coded, SHELVED 12-28): slow RPM trim in our own code. Only while the wheel is steady and no balls
 are feeding, nudge the commanded velocity by the measured error, limited to about +/-40 RPM, frozen
-during volleys. Removes the run-to-run error without making the post-volley surge worse.
+during volleys. It is really a gated I term, and it needs a few seconds to learn, so it can't help the
+S1 volley (see section 10).
 
 Other things seen in the second video:
 - Bad Pinpoint reading got through at 14.9 s: X -2.96, Y -19.5, heading -75 (robot was near -47, -20).
@@ -166,3 +167,57 @@ Other things seen in the second video:
 - Camera vs geometry: S1 2.9 deg clockwise, 38.4 vs 36.3 in; SHF1 1.6 deg clockwise, 31.6 vs 28.8 in.
   Across both videos 1.6 - 3.4 deg and 1.8 - 3.0 in, so the 2.5 deg / 2.5 in Limelight fix still fits.
 - Camera correction turns stop ~0.7 deg short in both runs (S1 -90 -> -88.47 vs -87.8 target).
+
+## 10. Code changes 12-28 (not robot tested)
+
+### 10.1 PASS_THROUGH_FAST switch (Match4AutoBase, next to PASS_THROUGH_AXIAL_KP)
+
+```java
+private static final boolean PASS_THROUGH_FAST = true;   // false = OLD, then redeploy
+```
+
+| Setting | Axial KP | Strafe KP | Full power until (axial) |
+|---|---|---|---|
+| `true` = FAST (now) | 0.054 | 0.1382 | ~18.5 in before the point |
+| `false` = OLD (through 12-27) | 0.027 | 0.0691 | ~37 in before the point |
+
+- Why: OLD pass-throughs slowed down earlier than a full-stop move brakes (full stop: KP 0.1609 + KD,
+  braking starts ~15 in out at top speed). F2A -> V1 (51 in, with a 90 deg turn) estimated ~1.5 s OLD,
+  ~1.25 s FAST.
+- Both KPs x2 keeps their ratio, so the driving direction is the same while power is capped at 1.0.
+- Affects every pass-through in all five autos: P2P, V1, F1A pass-through, GA, W3, and the diagonal part
+  of every flower exit (leaveFlower).
+- WATCH at practice:
+  - Side-to-side weaving near the end of a leg. Strafe KP 0.1382 is above the full-stop strafe KP
+    (0.0864) and pass-throughs have no D term.
+  - SH1 -> P2P and V1 -> SHF1 staying clear of the hive corner (the robot reaches each point faster).
+  - Time F2A -> V1 on video: start of step 9 to start of step 10.
+- If it weaves or cuts a corner: set `PASS_THROUGH_FAST = false` and redeploy (exactly the old behavior).
+
+### 10.2 First auto shot uses the same RPM rule as TeleOp
+
+- All auto shots now open the gate on smoothed RPM within RPM_TOLERANCE (35) for RPM_OK_DWELL_MS (300 ms),
+  the same rule as the TeleOp solid green LED. The RPM numbers are tuned in TeleOp, so auto shots should
+  now leave the same kind of settled wheel.
+- Removed: first shot opening on the first raw reading at or above the target (while still spinning up).
+- Cost: S1 volley gate ~0.4 - 0.5 s later (estimate: ~1.6 - 1.7 s match time instead of ~1.2 s).
+- The S1 volley often goes long (at least 2 of 4 pollen). The videos (corrected for the 0.2 s smoothing)
+  show the wheel 30 - 95 RPM BELOW target while the balls fed, then a surge (+30 to +70 raw) at ~2.0 s, at
+  the end of the volley. So the cause is not clear yet. If S1 still goes long with this change, test the
+  RPM formula at S1 distance (volleys at the current RPM, ~-30, ~-60).
+
+### 10.3 Telemetry fits the Driver Hub screen (~18 rows x ~48 characters)
+
+- Auto: worst case 17 rows (11 one-row lines, Shot NOW up to 2, 3 shots x 2 rows). Status line has step and
+  match time, Alliance line has park and LED, X/Y/heading on one Pose line (0.1 resolution).
+- Shot history line now: `s1 CAM turn 1.7 (pp 36.3) | OK 1.6 s 38.1 in cam cmd 2487 avg 2470 raw 2495`
+  - gate time = match clock when the gate opened (was time in the aim phase)
+  - avg = smoothed RPM (what the gate checks), raw = that loop's unsmoothed reading (noisy, tens of RPM)
+  - PRESET shots show only the camera count, e.g. `PRESET (cam 3/5)`; the reason shows live in Shot NOW.
+- TeleOp: 15 rows, one row each (was ~18 - 20 at worst). Tags moved to the Target dist line, balls on their
+  own line, shorter Pose / Reseed / LL offset / Loop / INIT status text.
+- Check at practice: nothing cut off at the bottom of either screen.
+
+### 10.4 Checked, no change
+
+- The 12-20 chassis tuning (c32af91) is still in all autos, unchanged since.

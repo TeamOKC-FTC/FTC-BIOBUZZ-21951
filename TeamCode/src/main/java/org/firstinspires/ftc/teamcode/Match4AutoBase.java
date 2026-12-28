@@ -280,11 +280,17 @@ public abstract class Match4AutoBase extends Match4Common {
     //   Pass-through (false): its own KP only (PASS_THROUGH_..._KP), drive power never under PASS_THROUGH_MIN_POWER, done within
     //     PASS_THROUGH_POSITION_TOLERANCE_INCHES of the point OR once past it (so a wide miss never turns back).
     //     Heading is not checked: the robot finishes turning on the next move.
-    // Pass-through KPs: the gains from before the 12-20 tuning. The tuner only tested straight moves with a full stop.
+    // Pass-through KPs: OLD = the gains from before the 12-20 tuning. The tuner only tested straight moves with a full stop.
     // The ratio of these two sets how a diagonal move curves: with the 12-20 gains here, a simulation of SH1 -> P2P
     // swung into the hive corner. Check the path clear of the hive before changing them.
-    private static final double PASS_THROUGH_AXIAL_KP = 0.027;
-    private static final double PASS_THROUGH_STRAFE_KP = 0.0691;
+    // 12-28 PASS_THROUGH_FAST switch (change, redeploy):
+    //   true  = FAST: both KPs x2 (0.054 / 0.1382). Same ratio = same driving direction while power is capped at 1.0.
+    //           Full power until ~18.5 in. before the point (OLD: 37 in., earlier than a full-stop move brakes).
+    //           Watch for side-to-side weaving near the end of a leg (no D term) and the V1 -> SHF1 corner.
+    //   false = OLD: the pass-through gains used through 12-27 (0.027 / 0.0691). Use this if FAST weaves.
+    private static final boolean PASS_THROUGH_FAST = true;
+    private static final double PASS_THROUGH_AXIAL_KP  = PASS_THROUGH_FAST ? 0.054  : 0.027;
+    private static final double PASS_THROUGH_STRAFE_KP = PASS_THROUGH_FAST ? 0.1382 : 0.0691;
     private static final double PASS_THROUGH_MIN_POWER = 0.5;   // ~29 in/s, stops in ~4 in. (DriveTunerV3 12-17)
 
     // Move tolerances
@@ -308,13 +314,10 @@ public abstract class Match4AutoBase extends Match4Common {
     private static final double SETTLE_DWELL_MS = 150;
 
     // RPM_OK tuning
-    //   First shot: the gate opens on the first unsmoothed reading at or above the target (the launcher is
-    //   climbing from a stop; smoothing would only add delay).
-    //   Later shots: smoothed RPM within RPM_TOLERANCE for RPM_OK_DWELL_MS, both in Match4Constants (the launcher has been on a while).
-    //   The later-shot rule also opens the first shot, in case the wheel holds just under a 43 RPM step and
-    //   never reads at or above the target.
-    private static final double FIRST_SHOT_RPM_SLACK = 5;  // counts as "at target" (a 1 RPM target change must not cost a 43 RPM step)
-    private boolean rpmAtTarget = false;                   // this loop's unsmoothed reading is at or above the target
+    //   All shots: smoothed RPM within RPM_TOLERANCE for RPM_OK_DWELL_MS, both in Match4Constants.
+    //   Same rule as the TeleOp solid green LED, so auto shots match the TeleOp RPM tune.
+    //   (12-28: the first shot used to open on the first unsmoothed reading at or above the target, while the
+    //   launcher was still spinning up. Removed so every shot leaves a settled wheel.)
     private boolean firstShotStarted = false;
     private double rpmInBandSinceMs = -1;
     private boolean rpmReady = false; // RPM_OK() result, checked every loop so the dwell is met while driving
@@ -471,7 +474,7 @@ public abstract class Match4AutoBase extends Match4Common {
                 // read). The end pose for TeleOp is not saved either, so it stays the last good one.
                 stopAllDriveMotors(false);
                 stallSlowSinceMs = -1; // being stopped here is not a stall against the flower
-                updateTelemetry("PINPOINT DROPOUT - drive stopped");
+                updateTelemetry("PINPOINT LOST - stopped");
                 continue;
             }
             updateShooterRpmFilter();
@@ -546,32 +549,34 @@ public abstract class Match4AutoBase extends Match4Common {
             telemetry.addLine("dpad UP = P3      dpad DOWN = P2");
             telemetry.addLine("================================");
         }
-        telemetry.addData("Status", status);
-        telemetry.addData("Alliance", allianceColor);
+        // Screen budget (12-28): the Driver Hub shows ~18 rows of ~48 characters ("Key : value"); longer lines wrap.
+        // Every line below fits one row except Shot NOW (up to 2) and each Shot line (2).
+        // Worst case after PLAY: 11 lines + Shot NOW 2nd row + 3 shots x 2 rows = 17 rows.
         if (isStarted()) {
-            telemetry.addData("Park", parkAtP3 ? "P3" : "P2");
+            telemetry.addData("Status", "%s   step %d   %.1f s", status, autoStep, runtime.seconds());
+            telemetry.addData("Alliance", "%s   Park %s   LED %s", allianceColor, parkAtP3 ? "P3" : "P2",
+                    ledState.equals("OFF") ? "off" : "on");
+        } else {
+            telemetry.addData("Status", status);
+            telemetry.addData("Alliance", "%s   LED %s", allianceColor, ledState.equals("OFF") ? "off" : "on");
         }
-        telemetry.addData("LED", ledState);
-        telemetry.addData("X (in)", pose.getX(DistanceUnit.INCH));
-        telemetry.addData("Y (in)", pose.getY(DistanceUnit.INCH));
-        telemetry.addData("Heading (deg)", pose.getHeading(AngleUnit.DEGREES));
+        telemetry.addData("Pose", "X %.1f  Y %.1f  H %.1f", pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH),
+                pose.getHeading(AngleUnit.DEGREES));
+        telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         // Distance the RPM uses right now: camera during a shot with a good look, else Pinpoint
         if (Double.isNaN(cameraDistanceInches)) {
-            telemetry.addData("RPM Distance (in)", "%.1f (pp)", targetDistanceInches);
+            telemetry.addData("RPM dist", "%.1f in (pp)", targetDistanceInches);
         } else {
-            telemetry.addData("RPM Distance (in)", "%.1f (cam)   pp %.1f", cameraDistanceInches, targetDistanceInches);
+            telemetry.addData("RPM dist", "%.1f in (cam)   pp %.1f", cameraDistanceInches, targetDistanceInches);
         }
-        telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
-        telemetry.addData("Auto Step", autoStep);
-        telemetry.addData("Match time (s)", "%.1f", runtime.seconds());
         // Live (this loop)
         telemetry.addData("Tags NOW", liveTagsText());
         telemetry.addData("RPM NOW", "cmd %d  act %.0f  %s", pollenShooterSpeed * 60 / 28, pollenFilteredRPM,
-                !shooterOn ? "(shooter off)" : rpmReady ? "READY" : "not ready");
+                !shooterOn ? "(off)" : rpmReady ? "READY" : "not ready");
         telemetry.addData("Shot NOW", shotNowText);
         // History: each line says which step it came from
-        telemetry.addData("Last hive check", hiveCheckText);
-        telemetry.addData("Last flower drive-in", stallDriveStep < 0 ? "none yet" : "step " + stallDriveStep + ": " + stallDriveResult);
+        telemetry.addData("Hive", hiveCheckText);
+        telemetry.addData("Flower in", stallDriveStep < 0 ? "none yet" : "s" + stallDriveStep + " " + stallDriveResult);
         if (shotLog.isEmpty()) {
             telemetry.addData("Shots", "none yet");
         }
@@ -828,7 +833,7 @@ public abstract class Match4AutoBase extends Match4Common {
         if (elapsedMs >= timeoutMs) {
             stopAllDriveMotors(false);
             stallDriveActive = false;
-            stallDriveResult = String.format("TIMEOUT at %.0f ms (armed=%b)", elapsedMs, stallArmed);
+            stallDriveResult = String.format("TIMEOUT %.0f ms (armed %b)", elapsedMs, stallArmed);
             return true;
         }
 
@@ -848,7 +853,7 @@ public abstract class Match4AutoBase extends Match4Common {
                 if (headingChangeDeg > STALL_HEADING_CHANGE_DEG && squareErrorDeg > stallDriveStartSquareErrorDeg) {
                     stopAllDriveMotors(false);
                     stallDriveActive = false;
-                    stallDriveResult = String.format("ROTATED %.1f deg (%.1f off square) at %.0f ms", headingChangeDeg, squareErrorDeg, elapsedMs);
+                    stallDriveResult = String.format("ROTATED %.1f (%.1f off sq) %.0f ms", headingChangeDeg, squareErrorDeg, elapsedMs);
                     return true;
                 }
                 double speedInchesPerSec = Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH));
@@ -920,7 +925,6 @@ public abstract class Match4AutoBase extends Match4Common {
 
     private boolean RPM_OK() {
         double commandedRpm = pollenShooterSpeed * 60.0 / 28.0;
-        rpmAtTarget = shooterOn && pollenRawRPM >= commandedRpm - FIRST_SHOT_RPM_SLACK;
         boolean inBand = shooterOn && Math.abs(pollenFilteredRPM - commandedRpm) <= RPM_TOLERANCE;
 
         double nowMs = runtime.milliseconds();
@@ -1014,7 +1018,7 @@ public abstract class Match4AutoBase extends Match4Common {
             shotGateText = "";
             cameraLookIssue = "no picture yet";
             if (limelight == null || allianceColor.equals("NONE")) {
-                cameraShotResult = "PRESET (no alliance or camera)";
+                cameraShotResult = "PRESET (no alliance/cam)";
                 cameraShotPhase = 3;
             } else {
                 cameraShotResult = "";
@@ -1024,17 +1028,17 @@ public abstract class Match4AutoBase extends Match4Common {
 
         if (cameraShotPhase == 1) {
             addCameraReading();
-            shotNowText = String.format("step %d: CAMERA LOOK %.1f s, %d/%d readings (%s)", shotStep,
+            shotNowText = String.format("s%d CAM LOOK %.1f s, %d/%d (%s)", shotStep,
                     (nowMs - cameraPhaseStartMs) / 1000.0, cameraReadings, CAMERA_READINGS_NEEDED, cameraLookIssue);
             if (cameraReadings >= CAMERA_READINGS_NEEDED) {
                 double turnDegrees = cameraTurnSumDeg / cameraReadings;
                 double distanceInches = cameraDistanceSumInches / cameraReadings;
                 if (Math.abs(turnDegrees) > CAMERA_MAX_CORRECTION_DEGREES
                         || Math.abs(distanceInches - targetDistanceInches) > CAMERA_MAX_DISTANCE_DIFF_INCHES) {
-                    cameraShotResult = String.format("PRESET (rejected: turn %.1f, %.1f in)", turnDegrees, distanceInches);
+                    cameraShotResult = String.format("PRESET (rejected %.1f, %.1f in)", turnDegrees, distanceInches);
                     cameraShotPhase = 3;
                 } else {
-                    cameraShotResult = String.format("CAMERA turn %.1f, %.1f in (Pinpoint %.1f)", turnDegrees, distanceInches, targetDistanceInches);
+                    cameraShotResult = String.format("CAM turn %.1f (pp %.1f)", turnDegrees, targetDistanceInches);
                     cameraDistanceInches = distanceInches;
                     if (Math.abs(turnDegrees) >= CAMERA_MIN_CORRECTION_DEGREES) {
                         cameraTargetHeadingDegrees = pinpoint.getPosition().getHeading(AngleUnit.DEGREES) + turnDegrees;
@@ -1046,15 +1050,15 @@ public abstract class Match4AutoBase extends Match4Common {
                 cameraPhaseStartMs = nowMs;
                 return false; // next loop checks the RPM against the new distance before the gate can open
             } else if (nowMs - cameraPhaseStartMs >= (firstShotStarted ? CAMERA_LOOK_MAX_MS : CAMERA_FIRST_LOOK_MAX_MS)) {
-                cameraShotResult = String.format("PRESET (no good camera reading: %d/%d, last: %s)",
-                        cameraReadings, CAMERA_READINGS_NEEDED, cameraLookIssue);
+                // (the reason for the last bad reading shows live in Shot NOW during the look; too long for the history line)
+                cameraShotResult = String.format("PRESET (cam %d/%d)", cameraReadings, CAMERA_READINGS_NEEDED);
                 cameraShotPhase = 3;
                 cameraPhaseStartMs = nowMs;
             }
         }
 
         if (cameraShotPhase == 2) {
-            shotNowText = String.format("step %d: CAMERA TURN to %.1f deg (now %.1f), %.1f s", shotStep, cameraTargetHeadingDegrees,
+            shotNowText = String.format("s%d CAM TURN to %.1f (now %.1f) %.1f s", shotStep, cameraTargetHeadingDegrees,
                     pinpoint.getPosition().getHeading(AngleUnit.DEGREES), (nowMs - cameraPhaseStartMs) / 1000.0);
             if (!turnInPlace(cameraTargetHeadingDegrees, CAMERA_TURN_TIMEOUT_MS)) {
                 return false;
@@ -1064,11 +1068,11 @@ public abstract class Match4AutoBase extends Match4Common {
         }
 
         if (cameraShotPhase == 3) {
-            shotNowText = String.format(gateOpenedAtMs < 0 ? "step %d: WAITING FOR RPM %.1f s" : "step %d: GATE OPEN (%.1f s in phase)",
+            shotNowText = String.format(gateOpenedAtMs < 0 ? "s%d WAITING FOR RPM %.1f s" : "s%d GATE OPEN %.1f s",
                     shotStep, (nowMs - cameraPhaseStartMs) / 1000.0);
         }
         if (cameraShotPhase == 3 && runShot(nowMs, nowMs - cameraPhaseStartMs, maxRpmWaitMs)) {
-            shotLog.add(String.format("step %d at %.1f s: %s | %s", shotStep, runtime.seconds(), cameraShotResult, shotGateText));
+            shotLog.add(String.format("s%d %s | %s", shotStep, cameraShotResult, shotGateText));
             shotNowText = "-";
             cameraShotPhase = 0;
             cameraDistanceInches = Double.NaN;
@@ -1226,12 +1230,13 @@ public abstract class Match4AutoBase extends Match4Common {
      */
     private boolean runShot(double nowMs, double elapsedInStep, double maxRpmWaitMs) {
         if (gateOpenedAtMs < 0) {
-            boolean ready = rpmReady || (!firstShotStarted && rpmAtTarget);
+            boolean ready = rpmReady;
             if (ready || elapsedInStep >= maxRpmWaitMs) {
                 double shotDistanceInches = Double.isNaN(cameraDistanceInches) ? targetDistanceInches : cameraDistanceInches;
-                shotGateText = String.format("gate %s at %.1f s: dist %.1f %s, RPM cmd %d act %.0f",
-                        ready ? "RPM OK" : "RPM TIMEOUT", elapsedInStep / 1000.0, shotDistanceInches,
-                        Double.isNaN(cameraDistanceInches) ? "(pp)" : "(cam)", pollenShooterSpeed * 60 / 28, pollenFilteredRPM);
+                // Gate time is the match clock. avg = smoothed RPM (what the gate checks), raw = this loop's reading.
+                shotGateText = String.format("%s %.1f s %.1f in%s cmd %d avg %.0f raw %.0f",
+                        ready ? "OK" : "TIMEOUT", runtime.seconds(), shotDistanceInches,
+                        Double.isNaN(cameraDistanceInches) ? "" : " cam", pollenShooterSpeed * 60 / 28, pollenFilteredRPM, pollenRawRPM);
                 firstShotStarted = true;
                 intake.setPower(0.0); // still on after the Flower 1 gather (last pollen over the wall); off for the shot
                 pollenGate.setPosition(pollenGateOpen);
@@ -1289,7 +1294,7 @@ public abstract class Match4AutoBase extends Match4Common {
             hiveCheckBestTags = 0;
         }
         hiveCheckBestTags = Math.max(hiveCheckBestTags, hiveTagCount);
-        hiveCheckText = String.format("step %d: LOOKING %.1f s, %d tags now, best %d", hiveCheckStep,
+        hiveCheckText = String.format("s%d LOOKING %.1f s, %d now, best %d", hiveCheckStep,
                 (nowMs - hiveCheckStartMs) / 1000.0, hiveTagCount, hiveCheckBestTags);
         if (hiveTagCount < HIVE_RISE_MIN_TAGS) {
             hiveTagsSeenSinceMs = -1;
@@ -1299,7 +1304,7 @@ public abstract class Match4AutoBase extends Match4Common {
             hiveTagsSeenSinceMs = nowMs;
         }
         if ((nowMs - hiveTagsSeenSinceMs) >= HIVE_RISE_DWELL_MS) {
-            hiveCheckText = String.format("step %d: UP (%d tags, after %.1f s)", hiveCheckStep, hiveTagCount,
+            hiveCheckText = String.format("s%d UP (%d tags after %.1f s)", hiveCheckStep, hiveTagCount,
                     (nowMs - hiveCheckStartMs) / 1000.0);
             hiveCheckStep = -1;
             return true;
@@ -1323,7 +1328,7 @@ public abstract class Match4AutoBase extends Match4Common {
     // Leaving a step whose hive check never saw the hive: record it as DOWN for telemetry
     private void endHiveCheckForTelemetry() {
         if (hiveCheckStep == autoStep) {
-            hiveCheckText = String.format("step %d: DOWN (best %d tags in %.1f s)", hiveCheckStep, hiveCheckBestTags,
+            hiveCheckText = String.format("s%d DOWN (best %d tags in %.1f s)", hiveCheckStep, hiveCheckBestTags,
                     (runtime.milliseconds() - hiveCheckStartMs) / 1000.0);
             hiveCheckStep = -1;
         }
