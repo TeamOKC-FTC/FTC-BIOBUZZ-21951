@@ -5,9 +5,10 @@ import static org.firstinspires.ftc.teamcode.Match4Constants.*;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
 /*
- * Match4Start1Strong  (Driver Hub: Match4Start1Strong)
+ * Match4Start1Hawk  (Driver Hub: Match4Start1Hawk)
+ * Renamed 2026-12-28, was Match4Start1Strong (older videos and notes use the old name).
  * -----------------------------------------------------------------------------
- * Match 4 Autonomous OpMode: starts at S1. Same code as Match4Start1Weak except the steps below
+ * Match 4 Autonomous OpMode: starts at S1. Same code as Match4Start1Rabbit except the steps below
  * (built from Match3 V3 techniques). Point names match 26-27 Season\Match4_Auto_Positions_Red.pptx.
  *   1. Shoot at SH1 (= S1, no move first).
  *   2. Garden first, before the first hive tip drops nectar and more pollen in it:
@@ -33,8 +34,8 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  * -----------------------------------------------------------------------------
  */
 
-@Autonomous(name="Match4Start1Strong", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
-public class Match4Start1Strong extends Match4AutoBase {
+@Autonomous(name="Match4Start1Hawk", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
+public class Match4Start1Hawk extends Match4AutoBase {
 
     // Match clock limits, this auto only (seconds since PLAY, same as "Match time" in telemetry).
     // 12-27: calculated = 30 s - 0.5 s margin - time still needed, from the move-time model in doc/Practice_2026-12-27_Notes.md

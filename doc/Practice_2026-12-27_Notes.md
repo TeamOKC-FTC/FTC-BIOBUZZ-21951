@@ -218,6 +218,21 @@ private static final boolean PASS_THROUGH_FAST = true;   // false = OLD, then re
   own line, shorter Pose / Reseed / LL offset / Loop / INIT status text.
 - Check at practice: nothing cut off at the bottom of either screen.
 
-### 10.4 Checked, no change
+### 10.4 Autos renamed (12-28)
+
+Sections 1 - 9 above use the old names (they match the video file names).
+
+| Old name | New name |
+|---|---|
+| Match4Start1Weak | Match4Start1Rabbit |
+| Match4Start1NoCheckWeak | Match4Start1Capybara |
+| Match4Start1Avg | Match4Start1Snake |
+| Match4Start3AvgStrong | Match4Start3HoneyBadger |
+| Match4Start1Strong | Match4Start1Hawk |
+
+Only the names changed (file, class, Driver Hub name, comments). No code changes. After deploying, the old
+names disappear from the Driver Hub auto list.
+
+### 10.5 Checked, no change
 
 - The 12-20 chassis tuning (c32af91) is still in all autos, unchanged since.

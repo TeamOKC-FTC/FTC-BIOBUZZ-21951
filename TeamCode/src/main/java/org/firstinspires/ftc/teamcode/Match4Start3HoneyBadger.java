@@ -5,9 +5,10 @@ import static org.firstinspires.ftc.teamcode.Match4Constants.*;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 
 /*
- * Match4Start3AvgStrong  (Driver Hub: Match4Start3AvgStrong)
+ * Match4Start3HoneyBadger  (Driver Hub: Match4Start3HoneyBadger)
+ * Renamed 2026-12-28, was Match4Start3AvgStrong (older videos and notes use the old name).
  * -----------------------------------------------------------------------------
- * Match 4 Autonomous OpMode: starts at S3. Same code as Match4Start1Weak except the start point
+ * Match 4 Autonomous OpMode: starts at S3. Same code as Match4Start1Rabbit except the start point
  * and the steps below (built from Match3Start3FlowerAutoV3 techniques).
  * Point names match 26-27 Season\Match4_Auto_Positions_Red.pptx.
  * From S3 only the OPPOSING alliance's tags are visible during INIT, so our alliance is the
@@ -30,8 +31,8 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  * -----------------------------------------------------------------------------
  */
 
-@Autonomous(name="Match4Start3AvgStrong", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
-public class Match4Start3AvgStrong extends Match4AutoBase {
+@Autonomous(name="Match4Start3HoneyBadger", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
+public class Match4Start3HoneyBadger extends Match4AutoBase {
 
     // Where the robot starts
     @Override
