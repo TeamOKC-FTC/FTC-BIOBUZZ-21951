@@ -127,7 +127,7 @@ public abstract class Match4AutoBase extends Match4Common {
     protected static final double flower1ShootHeadingDegrees = 103.5;        // (was 105.0 for X -22.5, 12-20) aim for the shot from Flower 1 (calculated, tune on the field)
     // SHF1: same spot as the shot after the Flower 1 gather (1 in. back), for driving there with the bar stowed
     protected static final double shf1XInches = flower1XInches;              // -22
-    protected static final double shf1YInches = 53.5;                        // (was 52.5, 12-20) robot center is ~54.75 in the flower, minus the back-outs
+    protected static final double shf1YInches = 56.0;                        // (was 55.0, then 53.5 12-27: intake end stopped ~4 in. from the flower; 52.5 12-20) aim for 1-2 in. from the flower
     // F1A: Flower 1 approach and back-out
     protected static final double f1aXInches = flower1XInches;                                   // -22
     protected static final double f1aYInches = flower1YInches - FLOWER_APPROACH_OFFSET_INCHES;   // 47
@@ -213,6 +213,7 @@ public abstract class Match4AutoBase extends Match4Common {
     private double cameraLastTimestamp = -1;
     private double cameraDistanceInches = Double.NaN; // distance for the RPM during this shot (NaN = use the Pinpoint distance)
     private String cameraShotResult = "-";
+    private String cameraLookIssue = "";      // why the last camera picture wasn't used (telemetry)
     private double aimXInches;
     private double aimYInches;
     protected double aimHeadingDegrees;          // heading of the last turnInPlace()
@@ -319,7 +320,7 @@ public abstract class Match4AutoBase extends Match4Common {
     private boolean rpmReady = false; // RPM_OK() result, checked every loop so the dwell is met while driving
 
     // Shooting tuning (same approach as Match3Start3FlowerAutoV3)
-    private static final double SHOOT_GATE_OPEN_MS = 2250;    // gate stays open this long (4 pollen take ~2 sec), then closes
+    private static final double SHOOT_GATE_OPEN_MS = 2000;    // gate stays open this long, then closes (was 2250, 12-27: gate opens in 0.25-0.5 s, 4 pollen clear within 1.5 s by sound)
     protected static final double SHOOT_MAX_RPM_WAIT_MS = 1000; // open the gate by this mark even if RPM isn't OK
     protected static final double FIRST_SHOT_MAX_RPM_WAIT_MS = 4000; // 1st shot: shooter only starts at START (same as Start 1)
     private double gateOpenedAtMs = -1;                       // time the gate opened during the current shot (-1 = not yet)
@@ -330,7 +331,17 @@ public abstract class Match4AutoBase extends Match4Common {
     private static final int    HIVE_RISE_MIN_TAGS = 3;       // at least this many of our tags must be seen
     private static final double HIVE_RISE_DWELL_MS = 250;     // tags must be seen this long in a row (Limelight data flickers)
     protected double hiveTagsSeenSinceMs = -1;
-    private int hiveTagCount = 0;
+
+    // Telemetry (12-27): every line is either live (this loop) or says which step it came from
+    private String hiveCheckText = "none yet";
+    private int hiveCheckStep = -1;            // step whose hive check is running (-1 = none)
+    private double hiveCheckStartMs;
+    private int hiveCheckBestTags = 0;
+    private int stallDriveStep = -1;
+    private int shotStep = -1;                 // step of the shot in progress
+    private String shotNowText = "-";          // the shot in progress, live
+    private String shotGateText = "";          // how the gate opened in the shot in progress
+    private final java.util.ArrayList<String> shotLog = new java.util.ArrayList<>(); // one line per finished shot
 
     // moveToWaypoint non-blocking state
     private boolean moveActive = false;
@@ -544,16 +555,47 @@ public abstract class Match4AutoBase extends Match4Common {
         telemetry.addData("X (in)", pose.getX(DistanceUnit.INCH));
         telemetry.addData("Y (in)", pose.getY(DistanceUnit.INCH));
         telemetry.addData("Heading (deg)", pose.getHeading(AngleUnit.DEGREES));
-        telemetry.addData("Target Distance (in)", "%.1f", targetDistanceInches);
+        // Distance the RPM uses right now: camera during a shot with a good look, else Pinpoint
+        if (Double.isNaN(cameraDistanceInches)) {
+            telemetry.addData("RPM Distance (in)", "%.1f (pp)", targetDistanceInches);
+        } else {
+            telemetry.addData("RPM Distance (in)", "%.1f (cam)   pp %.1f", cameraDistanceInches, targetDistanceInches);
+        }
         telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
         telemetry.addData("Auto Step", autoStep);
         telemetry.addData("Match time (s)", "%.1f", runtime.seconds());
-        telemetry.addData("Flower drive-in", stallDriveResult);
-        telemetry.addData("Hive Tags Seen", hiveTagCount);
-        telemetry.addData("Last shot aim", cameraShotResult);
-        telemetry.addData("RPMcommand=", pollenShooterSpeed * 60 / 28);
-        telemetry.addData("RPMActual=", pollenFilteredRPM);
+        // Live (this loop)
+        telemetry.addData("Tags NOW", liveTagsText());
+        telemetry.addData("RPM NOW", "cmd %d  act %.0f  %s", pollenShooterSpeed * 60 / 28, pollenFilteredRPM,
+                !shooterOn ? "(shooter off)" : rpmReady ? "READY" : "not ready");
+        telemetry.addData("Shot NOW", shotNowText);
+        // History: each line says which step it came from
+        telemetry.addData("Last hive check", hiveCheckText);
+        telemetry.addData("Last flower drive-in", stallDriveStep < 0 ? "none yet" : "step " + stallDriveStep + ": " + stallDriveResult);
+        if (shotLog.isEmpty()) {
+            telemetry.addData("Shots", "none yet");
+        }
+        for (int i = 0; i < shotLog.size(); i++) {
+            telemetry.addData("Shot " + (i + 1), shotLog.get(i));
+        }
         telemetry.update();
+    }
+
+    /**
+     * Telemetry: tags the Limelight sees in this loop's picture (ours, and how many went into the pose the shots use).
+     */
+    private String liveTagsText() {
+        if (limelight == null) {
+            return "no camera";
+        }
+        if (allianceColor.equals("NONE")) {
+            return "not counted (no alliance)";
+        }
+        LLResult llResult = limelight.getLatestResult();
+        if (llResult == null || !llResult.isValid()) {
+            return "0 (no valid picture)";
+        }
+        return String.format("%d ours, %d in pose", countAllianceTags(), llResult.getBotposeTagCount());
     }
 
     protected void stopAllDriveMotors(boolean intakeAlsoStop) {
@@ -779,6 +821,7 @@ public abstract class Match4AutoBase extends Match4Common {
             stallSlowSinceMs = -1;
             stallDetectedAtMs = -1;
             stallDriveResult = "driving";
+            stallDriveStep = autoStep;
         }
 
         double elapsedMs = nowMs - stallDriveStartTimeMs;
@@ -967,16 +1010,22 @@ public abstract class Match4AutoBase extends Match4Common {
             cameraLastTimestamp = -1;
             cameraDistanceInches = Double.NaN;
             cameraPhaseStartMs = nowMs;
+            shotStep = autoStep;
+            shotGateText = "";
+            cameraLookIssue = "no picture yet";
             if (limelight == null || allianceColor.equals("NONE")) {
                 cameraShotResult = "PRESET (no alliance or camera)";
                 cameraShotPhase = 3;
             } else {
+                cameraShotResult = "";
                 cameraShotPhase = 1;
             }
         }
 
         if (cameraShotPhase == 1) {
             addCameraReading();
+            shotNowText = String.format("step %d: CAMERA LOOK %.1f s, %d/%d readings (%s)", shotStep,
+                    (nowMs - cameraPhaseStartMs) / 1000.0, cameraReadings, CAMERA_READINGS_NEEDED, cameraLookIssue);
             if (cameraReadings >= CAMERA_READINGS_NEEDED) {
                 double turnDegrees = cameraTurnSumDeg / cameraReadings;
                 double distanceInches = cameraDistanceSumInches / cameraReadings;
@@ -997,13 +1046,16 @@ public abstract class Match4AutoBase extends Match4Common {
                 cameraPhaseStartMs = nowMs;
                 return false; // next loop checks the RPM against the new distance before the gate can open
             } else if (nowMs - cameraPhaseStartMs >= (firstShotStarted ? CAMERA_LOOK_MAX_MS : CAMERA_FIRST_LOOK_MAX_MS)) {
-                cameraShotResult = "PRESET (no good camera reading)";
+                cameraShotResult = String.format("PRESET (no good camera reading: %d/%d, last: %s)",
+                        cameraReadings, CAMERA_READINGS_NEEDED, cameraLookIssue);
                 cameraShotPhase = 3;
                 cameraPhaseStartMs = nowMs;
             }
         }
 
         if (cameraShotPhase == 2) {
+            shotNowText = String.format("step %d: CAMERA TURN to %.1f deg (now %.1f), %.1f s", shotStep, cameraTargetHeadingDegrees,
+                    pinpoint.getPosition().getHeading(AngleUnit.DEGREES), (nowMs - cameraPhaseStartMs) / 1000.0);
             if (!turnInPlace(cameraTargetHeadingDegrees, CAMERA_TURN_TIMEOUT_MS)) {
                 return false;
             }
@@ -1011,7 +1063,13 @@ public abstract class Match4AutoBase extends Match4Common {
             cameraPhaseStartMs = nowMs;
         }
 
+        if (cameraShotPhase == 3) {
+            shotNowText = String.format(gateOpenedAtMs < 0 ? "step %d: WAITING FOR RPM %.1f s" : "step %d: GATE OPEN (%.1f s in phase)",
+                    shotStep, (nowMs - cameraPhaseStartMs) / 1000.0);
+        }
         if (cameraShotPhase == 3 && runShot(nowMs, nowMs - cameraPhaseStartMs, maxRpmWaitMs)) {
+            shotLog.add(String.format("step %d at %.1f s: %s | %s", shotStep, runtime.seconds(), cameraShotResult, shotGateText));
+            shotNowText = "-";
             cameraShotPhase = 0;
             cameraDistanceInches = Double.NaN;
             return true;
@@ -1024,21 +1082,32 @@ public abstract class Match4AutoBase extends Match4Common {
      * still. Math from Match4TeleopPI readLimelight(): getBotpose() is the launcher exit seen from the hive opening.
      */
     private void addCameraReading() {
-        if (Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES)) >= CAMERA_MAX_TURN_RATE_DEG_PER_SEC
-                || Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH)) > CAMERA_MAX_SPEED_IN_PER_SEC) {
+        double turnRate = Math.abs(pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES));
+        double speed = Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH));
+        if (turnRate >= CAMERA_MAX_TURN_RATE_DEG_PER_SEC || speed > CAMERA_MAX_SPEED_IN_PER_SEC) {
+            cameraLookIssue = String.format("robot moving %.1f in/s %.0f deg/s", speed, turnRate);
             cameraReadings = 0;
             return;
         }
         LLResult llResult = limelight.getLatestResult();
-        if (llResult == null || !llResult.isValid() || llResult.getStaleness() > CAMERA_MAX_AGE_MS
-                || llResult.getTimestamp() == cameraLastTimestamp) {
+        if (llResult == null || !llResult.isValid()) {
+            cameraLookIssue = "no valid picture";
             return;
+        }
+        if (llResult.getStaleness() > CAMERA_MAX_AGE_MS) {
+            cameraLookIssue = String.format("picture old %d ms", llResult.getStaleness());
+            return;
+        }
+        if (llResult.getTimestamp() == cameraLastTimestamp) {
+            return; // same picture as last loop: nothing new, keep the last issue text
         }
         cameraLastTimestamp = llResult.getTimestamp();
         Pose3D launcherPose = llResult.getBotpose();
         if (llResult.getBotposeTagCount() < HIVE_RISE_MIN_TAGS || launcherPose == null) {
+            cameraLookIssue = String.format("only %d tags in pose", llResult.getBotposeTagCount());
             return;
         }
+        cameraLookIssue = "ok";
         double xMeters = launcherPose.getPosition().x;
         double yMeters = launcherPose.getPosition().y;
         double distanceInches = Math.hypot(xMeters, yMeters) * 39.3701;
@@ -1048,6 +1117,7 @@ public abstract class Match4AutoBase extends Match4Common {
         if (cameraReadings > 0
                 && (Math.abs(turnDegrees - cameraTurnSumDeg / cameraReadings) > CAMERA_AGREE_DEGREES
                 || Math.abs(distanceInches - cameraDistanceSumInches / cameraReadings) > CAMERA_AGREE_INCHES)) {
+            cameraLookIssue = String.format("readings disagree (%.1f deg, %.1f in)", turnDegrees, distanceInches);
             cameraReadings = 0;
         }
         if (cameraReadings == 0) {
@@ -1158,7 +1228,12 @@ public abstract class Match4AutoBase extends Match4Common {
         if (gateOpenedAtMs < 0) {
             boolean ready = rpmReady || (!firstShotStarted && rpmAtTarget);
             if (ready || elapsedInStep >= maxRpmWaitMs) {
+                double shotDistanceInches = Double.isNaN(cameraDistanceInches) ? targetDistanceInches : cameraDistanceInches;
+                shotGateText = String.format("gate %s at %.1f s: dist %.1f %s, RPM cmd %d act %.0f",
+                        ready ? "RPM OK" : "RPM TIMEOUT", elapsedInStep / 1000.0, shotDistanceInches,
+                        Double.isNaN(cameraDistanceInches) ? "(pp)" : "(cam)", pollenShooterSpeed * 60 / 28, pollenFilteredRPM);
                 firstShotStarted = true;
+                intake.setPower(0.0); // still on after the Flower 1 gather (last pollen over the wall); off for the shot
                 pollenGate.setPosition(pollenGateOpen);
                 gateOpenedAtMs = nowMs;
             }
@@ -1206,8 +1281,16 @@ public abstract class Match4AutoBase extends Match4Common {
      * If there is no Limelight or our alliance is unknown, this never returns true (hive treated as down).
      */
     protected boolean hiveRiseDetected() {
-        hiveTagCount = countAllianceTags();
+        int hiveTagCount = countAllianceTags();
         double nowMs = runtime.milliseconds();
+        if (hiveCheckStep != autoStep) {   // first call in this step: a new check (telemetry)
+            hiveCheckStep = autoStep;
+            hiveCheckStartMs = nowMs;
+            hiveCheckBestTags = 0;
+        }
+        hiveCheckBestTags = Math.max(hiveCheckBestTags, hiveTagCount);
+        hiveCheckText = String.format("step %d: LOOKING %.1f s, %d tags now, best %d", hiveCheckStep,
+                (nowMs - hiveCheckStartMs) / 1000.0, hiveTagCount, hiveCheckBestTags);
         if (hiveTagCount < HIVE_RISE_MIN_TAGS) {
             hiveTagsSeenSinceMs = -1;
             return false;
@@ -1215,18 +1298,35 @@ public abstract class Match4AutoBase extends Match4Common {
         if (hiveTagsSeenSinceMs < 0) {
             hiveTagsSeenSinceMs = nowMs;
         }
-        return (nowMs - hiveTagsSeenSinceMs) >= HIVE_RISE_DWELL_MS;
+        if ((nowMs - hiveTagsSeenSinceMs) >= HIVE_RISE_DWELL_MS) {
+            hiveCheckText = String.format("step %d: UP (%d tags, after %.1f s)", hiveCheckStep, hiveTagCount,
+                    (nowMs - hiveCheckStartMs) / 1000.0);
+            hiveCheckStep = -1;
+            return true;
+        }
+        return false;
     }
 
     // Jump to any step number (used to branch between the hive-up / hive-down paths and park)
     protected void jumpToStep(int step) {
+        endHiveCheckForTelemetry();
         autoStep = step;
         stepStartTimeMs = -1;
     }
 
     protected void advanceStep() {
+        endHiveCheckForTelemetry();
         autoStep++;
         stepStartTimeMs = -1;
+    }
+
+    // Leaving a step whose hive check never saw the hive: record it as DOWN for telemetry
+    private void endHiveCheckForTelemetry() {
+        if (hiveCheckStep == autoStep) {
+            hiveCheckText = String.format("step %d: DOWN (best %d tags in %.1f s)", hiveCheckStep, hiveCheckBestTags,
+                    (runtime.milliseconds() - hiveCheckStartMs) / 1000.0);
+            hiveCheckStep = -1;
+        }
     }
 
     private void initPinpoint(double xPodOffsetInches, double yPodOffsetInches, double startXInches, double startYInches, double startHeadingDegrees) {

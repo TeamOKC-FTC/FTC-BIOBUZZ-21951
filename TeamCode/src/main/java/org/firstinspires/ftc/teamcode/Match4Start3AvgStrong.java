@@ -161,7 +161,7 @@ public class Match4Start3AvgStrong extends Match4AutoBase {
             case 11:
                 // Turn in place to the preset Flower 1 shot heading. No alliance detected: the hive can't be checked - assume up and shoot.
                 if (turnInPlace(flower1ShootHeadingDegrees, AIM_TURN_TIMEOUT_MS)) {
-                    intake.setPower(0.0);
+                    // Intake stays on (12-27: the 4th pollen wasn't over the wall yet). runShot stops it when the gate opens.
                     hiveTagsSeenSinceMs = -1;
                     if (allianceColor.equals("NONE")) {
                         jumpToStep(13);

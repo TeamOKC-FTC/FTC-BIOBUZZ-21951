@@ -20,10 +20,15 @@ public final class Match4Constants {
 
     // ---- Launcher speed, pollen and nectar (nectar is only used in TeleOp) ----
     //   RPM = RPMGain * RPMSlope * distance(inches) + RPMOffset
+    //   12-27 LIMELIGHT FIX: the camera read distances ~2.5 in too long, and the RPM tune was done with those long
+    //   distances. The Limelight Forward offset was changed so the camera reads 2.5 in shorter (true distance), so
+    //   both offsets were raised by slope x 2.5 in: same RPM at the same spot on the field.
+    //   UNDO (if the Limelight Forward offset goes back to -0.12): pollen offset 2346.53, nectar offset 2570.
+    //   Steps: 26-27 Season\Limelight_Yaw_Distance_Fix_2026-12-27.md
     public static final double pollenShooterRPMSlope = 3.7333;   // fit to 2494 RPM at 39.5 in and 2466 RPM at 32 in (was 3.3)
-    public static final double pollenShooterRPMOffset = 2346.53;  // same fit (was 2400.0)
+    public static final double pollenShooterRPMOffset = 2355.86;  // 2346.53 + 3.7333 x 2.5 (12-27 Limelight fix; was 2346.53 from the same fit, 2400.0 before)
     public static final double nectarShooterRPMSlope = 3.6;
-    public static final double nectarShooterRPMOffset = 2570;  // ~2700 RPM at 36 in (nectar needs higher RPM than pollen; was 2441.3 with slope 3.3)
+    public static final double nectarShooterRPMOffset = 2579.0;  // 2570 + 3.6 x 2.5 (12-27 Limelight fix; 2570 = ~2700 RPM at 36 in; was 2441.3 with slope 3.3)
     public static final double SHOOTER_RPM_MAX_DISTANCE_INCHES = 65.0; // distance used in RPM calculation is limited to this
 
     // Smoothing time constant in seconds: higher = smoother/slower to settle. Uses the measured loop time, so it
@@ -42,7 +47,7 @@ public final class Match4Constants {
 
     // RPM ready check: smoothed RPM this close to the command, for this long in a row.
     //   Autos: opens the pollen gate. TeleOp: needed for the solid green LED (both launchers).
-    public static final double RPM_TOLERANCE = 20;
+    public static final double RPM_TOLERANCE = 35;   // (was 20, 12-27: launchers settle ~25 RPM high with P-only + F, LED rarely went solid)
     public static final double RPM_OK_DWELL_MS = 300;
 
     // ---- Hive openings, field inches from the field center (used for the Pinpoint distance and aim) ----

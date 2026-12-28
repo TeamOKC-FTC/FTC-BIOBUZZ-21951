@@ -14,13 +14,13 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
  *   3. SHF1 (full stop; bar and flippers stowed, intake off): hive check.
  *      - Hive up (or no alliance seen at INIT): shoot the Flower 2 pollen, then
  *          4. Back up to F1A -> Flower 1 pickup, then 1 in. back, aim, hive check, shoot (no shot if the hive is down).
- *             Gather done after LAST_SHOT_LATEST_SEC (match clock): no shot, park with the pollen.
+ *             Gather done after LAST_SHOT_LATEST_SEC_P3 / _P2 (match clock): no shot, park with the pollen.
  *          5. Park at the spot picked in the INIT menu (P2 or P3).
  *      - Hive down: no shot, F1A (pass-through) -> park.
  * Changed 2026-12-19 (not robot tested yet):
  *   - W3 and SH3 removed, they cost time. The Flower 2 pollen is now checked and shot at SHF1, right next to Flower 1.
- *   - After the Flower 1 gather, the match clock decides the last shot: LAST_SHOT_LATEST_SEC (23 s, an estimate)
- *     leaves about 6.5 s to back out, check the hive, shoot and park. Later than that: park with the pollen.
+ *   - After the Flower 1 gather, the match clock decides the last shot: LAST_SHOT_LATEST_SEC_P3 / _P2 (23.0 / 22.3 s,
+ *     12-27) leave time to back out, check the hive, shoot and park. Later than that: park with the pollen.
  * This file has only the start point, clock limits and steps. Positions and functions: Match4AutoBase.
  * INIT menu (gamepad1): dpad UP = park P3, dpad DOWN = park P2. Default P3. Shown in telemetry.
  * Status LED ("statusLED", optional): solid alliance color (RED, BLUE, or GREEN for NONE),
@@ -35,8 +35,11 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 @Autonomous(name="Match4Start1NoCheckWeak", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
 public class Match4Start1NoCheckWeak extends Match4AutoBase {
 
-    // Match clock limit, this auto only (seconds since PLAY, same as "Match time" in telemetry). Estimate: set from measured runs.
-    private static final double LAST_SHOT_LATEST_SEC = 23.0; // Flower 1 gather done by this: back-out, hive check, shot and park (~6.5 s) still fit, otherwise park with the pollen
+    // Match clock limits, this auto only (seconds since PLAY, same as "Match time" in telemetry).
+    // Flower 1 gather done by this: back-out, hive check, shot and park still fit, otherwise park with the pollen.
+    // 12-27: 30 s - 0.5 s margin - time still needed (doc/Practice_2026-12-27_Notes.md).
+    private static final double LAST_SHOT_LATEST_SEC_P3 = 23.0; // ~6.5 s needed, measured
+    private static final double LAST_SHOT_LATEST_SEC_P2 = 22.3; // ~7.2 s needed (longer park with a big turn), calculated
 
     // Where the robot starts
     @Override
@@ -222,7 +225,7 @@ public class Match4Start1NoCheckWeak extends Match4AutoBase {
                 shooterOn = true; // ready for the shot from Flower 1
                 if (cycleFlowerBar(elapsedInStep)) {
                     // Time left for the last shot and the park? Otherwise straight to the park with the pollen.
-                    if (runtime.seconds() <= LAST_SHOT_LATEST_SEC) {
+                    if (runtime.seconds() <= (parkAtP3 ? LAST_SHOT_LATEST_SEC_P3 : LAST_SHOT_LATEST_SEC_P2)) {
                         advanceStep();
                     } else {
                         shooterOn = false;
@@ -247,7 +250,7 @@ public class Match4Start1NoCheckWeak extends Match4AutoBase {
             case 22:
                 // Turn in place to the preset Flower 1 shot heading. No alliance detected: the hive can't be checked - assume up and shoot.
                 if (turnInPlace(flower1ShootHeadingDegrees, AIM_TURN_TIMEOUT_MS)) {
-                    intake.setPower(0.0);
+                    // Intake stays on (12-27: the 4th pollen wasn't over the wall yet). runShot stops it when the gate opens.
                     hiveTagsSeenSinceMs = -1;
                     if (allianceColor.equals("NONE")) {
                         jumpToStep(24);

@@ -36,10 +36,12 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 @Autonomous(name="Match4Start1Strong", group="Linear OpMode", preselectTeleOp="Match4TeleopPI")
 public class Match4Start1Strong extends Match4AutoBase {
 
-    // Match clock limits, this auto only (seconds since PLAY, same as "Match time" in telemetry). Estimates: set from measured runs.
-    private static final double HIVE_WAIT_UNTIL_SEC = 23.0;      // stop waiting for the hive at SH2: a shot (~3 s) and the park (~3.5 s) still fit after this
-    private static final double FLOWER2_LATEST_START_SEC = 22.0; // 1st SH2 shot done by this: Flower 2 (~5.7 s) and the park (~2.3 s) still fit
-    private static final double SECOND_SHOT_LATEST_SEC = 21.0;   // Flower 2 gather done by this: SH2 shot and park (~8.6 s) still fit, otherwise park with the pollen
+    // Match clock limits, this auto only (seconds since PLAY, same as "Match time" in telemetry).
+    // 12-27: calculated = 30 s - 0.5 s margin - time still needed, from the move-time model in doc/Practice_2026-12-27_Notes.md
+    // (was 23.0 / 22.0 / 21.0, estimates).
+    private static final double HIVE_WAIT_UNTIL_SEC = 22.6;      // stop waiting for the hive at SH2: hive check, shot, P2P and park P2 (~6.9 s) still fit
+    private static final double FLOWER2_LATEST_START_SEC = 20.9; // 1st SH2 shot done by this: Flower 2 and park P2 (~8.6 s) still fit
+    private static final double SECOND_SHOT_LATEST_SEC = 20.0;   // Flower 2 gather done by this: SH2 shot, P2P and park P2 (~9.6 s) still fit, otherwise park with the pollen
 
     // Where the robot starts
     @Override
