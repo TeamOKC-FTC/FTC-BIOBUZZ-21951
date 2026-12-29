@@ -1006,7 +1006,7 @@ public class Match4TeleopPI extends Match4Common {
 
     /**
      * Reads the Limelight - call once per loop, B held or not. A reading is good when the Limelight sees at
-     * least 3 tags and the robot is turning slower than LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC (blurred images
+     * least 2 tags and the robot is turning slower than LIMELIGHT_MAX_TURN_RATE_DEG_PER_SEC (blurred images
      * otherwise). Sets llReadingGood, llHeading and llDistanceInches, and updates the Pinpoint X/Y offset
      * when the robot is also driving slower than LL_OFFSET_MAX_SPEED_IN_PER_SEC.
      * Limelight setup (see archive/HiveCenterLimelightTest): robot origin = launcher exit,
@@ -1025,8 +1025,8 @@ public class Match4TeleopPI extends Match4Common {
             return;
         }
 
-        // Must detect AT LEAST 3 fiducials (tags) to consider Limelight calculation valid
-        if (llResult.getBotposeTagCount() < 3) {
+        // Must detect AT LEAST 2 fiducials (tags) to consider Limelight calculation valid
+        if (llResult.getBotposeTagCount() < 2) {
             return;
         }
 

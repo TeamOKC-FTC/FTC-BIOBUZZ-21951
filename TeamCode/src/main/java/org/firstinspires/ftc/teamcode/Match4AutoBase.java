@@ -331,7 +331,7 @@ public abstract class Match4AutoBase extends Match4Common {
     // Hive checks (same tag detection as the Match3 V3 autos)
     protected static final double HIVE_CHECK_WAIT_MS = 1000;    // quick check (is the hive up?): look for our tags this long before deciding it's down
     protected static final double HIVE_RISE_WAIT_MS = 10000;    // waiting at the start for the hive to rise (same as Match3Start3FlowerAutoV3)
-    private static final int    HIVE_RISE_MIN_TAGS = 3;       // at least this many of our tags must be seen
+    private static final int    HIVE_RISE_MIN_TAGS = 2;       // at least this many of our tags must be seen
     private static final double HIVE_RISE_DWELL_MS = 250;     // tags must be seen this long in a row (Limelight data flickers)
     protected double hiveTagsSeenSinceMs = -1;
 
@@ -1082,7 +1082,7 @@ public abstract class Match4AutoBase extends Match4Common {
     }
 
     /**
-     * Adds this loop's Limelight picture to the average if it is new, recent, has at least 3 tags and the robot is
+     * Adds this loop's Limelight picture to the average if it is new, recent, has at least 2 tags and the robot is
      * still. Math from Match4TeleopPI readLimelight(): getBotpose() is the launcher exit seen from the hive opening.
      */
     private void addCameraReading() {

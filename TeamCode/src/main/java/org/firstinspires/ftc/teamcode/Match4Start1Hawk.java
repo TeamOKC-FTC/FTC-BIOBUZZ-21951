@@ -137,7 +137,7 @@ public class Match4Start1Hawk extends Match4AutoBase {
                 break;
 
             case 9:
-                // Wait until HIVE_WAIT_UNTIL_SEC on the match clock for our hive to be up (at least 3 of our tags seen)
+                // Wait until HIVE_WAIT_UNTIL_SEC on the match clock for our hive to be up (at least 2 of our tags seen)
                 if (hiveRiseDetected()) {
                     advanceStep(); // hive up - shoot
                 } else if (runtime.seconds() >= HIVE_WAIT_UNTIL_SEC) {

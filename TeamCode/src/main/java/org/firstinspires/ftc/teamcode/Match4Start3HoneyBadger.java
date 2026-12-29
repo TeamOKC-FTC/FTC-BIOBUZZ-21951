@@ -72,7 +72,7 @@ public class Match4Start3HoneyBadger extends Match4AutoBase {
                 break;
 
             case 2:
-                // Wait up to HIVE_RISE_WAIT_MS for our hive to rise (at least 3 of our tags appear)
+                // Wait up to HIVE_RISE_WAIT_MS for our hive to rise (at least 2 of our tags appear)
                 if (hiveRiseDetected()) {
                     advanceStep(); // hive up - shoot
                 } else if (elapsedInStep >= HIVE_RISE_WAIT_MS && allianceColor.equals("NONE")) {
