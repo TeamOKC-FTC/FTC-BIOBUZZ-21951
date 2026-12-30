@@ -33,6 +33,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit
  *
  * Changed 2026-12-20: new file. All of this used to be copied in each of the five autos. No values or functions
  *   changed. New: setStartPoint(), where each auto gives its start point.
+ * Changed 2026-12-30: INIT watches the Pinpoint heading for drift and recalibrates it (checkInitDrift).
+ *   Drifting again right after a recalibration: alert on the Driver Hub and the status LED flashes red. Not robot tested.
  * -----------------------------------------------------------------------------
  */
 public abstract class Match4AutoBase extends Match4Common {
@@ -168,6 +170,24 @@ public abstract class Match4AutoBase extends Match4Common {
     protected double autoStartXInches;
     protected double autoStartYInches;
     protected double autoStartHeadingDegrees;
+
+    // Pinpoint heading drift check during INIT (12-30: one Rabbit run drifted 0.37 deg/s, ~10 deg by the end).
+    // Robot still (pods not turning) but the heading moves = gyro drift: recalibrate and set the start point again.
+    // Slow drift is normal: during a long INIT it just gets recalibrated away each time it adds up to the limit.
+    // Back at the limit within DRIFT_ALERT_WITHIN_MS of a recalibration = it didn't help: alert on the Driver Hub, LED flashes red.
+    private static final double INIT_DRIFT_LIMIT_DEG = 0.2;    // more drift than this: recalibrate
+    private static final double DRIFT_ALERT_WITHIN_MS = 4000;  // 0.2 deg in 4 s = 0.05 deg/s = 1.5 deg in a 30 s auto (normal: 0.02 deg/s or less)
+    private static final double DRIFT_ALERT_BLINK_MS = 250;    // LED flashing red: this long on, this long off
+    private static final int    INIT_POD_STILL_TICKS = 5;      // a pod turned more than this (~0.25 mm): the robot was moved, start the check over
+    private static final long   PINPOINT_CALIBRATE_MS = 500;   // the Pinpoint needs ~250 ms; the robot must be still
+    private boolean driftCheckActive = false;
+    private boolean driftAlert = false;      // drifting fast right after a recalibration. Stays on until the next INIT.
+    private final ElapsedTime sinceCalibrationTimer = new ElapsedTime();
+    private double driftStartHeadingDeg;
+    private int driftStartEncoderX;
+    private int driftStartEncoderY;
+    private double initDriftDeg = 0.0;       // heading change since the check started (telemetry)
+    private int initRecalibrations = 0;      // recalibrations during INIT (telemetry)
 
     // INIT menu: park choice (gamepad1 dpad UP = P3, dpad DOWN = P2)
     protected boolean parkAtP3 = true;
@@ -436,7 +456,9 @@ public abstract class Match4AutoBase extends Match4Common {
         // Display repeating position telemetry during INIT phase until driver presses START
         while (!isStarted() && !isStopRequested()) {
             pinpoint.update();
-            pinpointReadOk(); // counts dropouts for telemetry
+            if (pinpointReadOk()) { // also counts dropouts for telemetry
+                checkInitDrift();   // recalibrates if the heading drifts (PLAY can't interrupt it), alerts if that doesn't help
+            }
             updateTargetDistance(); // keep distance telemetry accurate during INIT
 
             // Keep the last alliance color seen, so a missed frame doesn't reset it.
@@ -446,7 +468,11 @@ public abstract class Match4AutoBase extends Match4Common {
             if (!seenAlliance.equals("NONE")) {
                 allianceColor = (autoStartYInches > 0) ? oppositeAlliance(seenAlliance) : seenAlliance;
             }
-            showAllianceLed();
+            if (driftAlert) {
+                flashDriftAlertLed();
+            } else {
+                showAllianceLed();
+            }
 
             // INIT menu: park choice
             if (gamepad1.dpad_up) {
@@ -528,6 +554,15 @@ public abstract class Match4AutoBase extends Match4Common {
         }
     }
 
+    // INIT only: status LED flashing red = the Pinpoint still drifts after a recalibration (solid red = RED alliance)
+    private void flashDriftAlertLed() {
+        boolean blinkOn = ((long) (sinceCalibrationTimer.milliseconds() / DRIFT_ALERT_BLINK_MS)) % 2 == 0;
+        ledState = "DRIFT ALERT";
+        if (statusLed != null) {
+            statusLed.setPosition(blinkOn ? LED_RED : 0.0); // 0.0 = off
+        }
+    }
+
     /**
      * Returns the other alliance color: "RED" -> "BLUE", "BLUE" -> "RED", anything else -> "NONE".
      */
@@ -548,6 +583,9 @@ public abstract class Match4AutoBase extends Match4Common {
             telemetry.addData("PARK", parkAtP3 ? ">> P3 <<" : ">> P2 <<");
             telemetry.addLine("dpad UP = P3      dpad DOWN = P2");
             telemetry.addLine("================================");
+            if (driftAlert) {
+                telemetry.addLine("!!! PINPOINT DRIFT !!! Press STOP, then INIT");
+            }
         }
         // Screen budget (12-28): the Driver Hub shows ~18 rows of ~48 characters ("Key : value"); longer lines wrap.
         // Every line below fits one row except Shot NOW (up to 2) and each Shot line (2).
@@ -562,7 +600,13 @@ public abstract class Match4AutoBase extends Match4Common {
         }
         telemetry.addData("Pose", "X %.1f  Y %.1f  H %.1f", pose.getX(DistanceUnit.INCH), pose.getY(DistanceUnit.INCH),
                 pose.getHeading(AngleUnit.DEGREES));
-        telemetry.addData("Pinpoint", "%s   dropouts %d", pinpointLost ? "LOST" : "OK", pinpointDropouts);
+        if (isStarted()) {
+            telemetry.addData("Pinpoint", "%s   dropouts %d   recal %d%s", pinpointLost ? "LOST" : "OK", pinpointDropouts,
+                    initRecalibrations, driftAlert ? "  DRIFT" : "");
+        } else {
+            telemetry.addData("Pinpoint", "%s  drop %d  drift %.2f  recal %d", pinpointLost ? "LOST" : "OK",
+                    pinpointDropouts, initDriftDeg, initRecalibrations);
+        }
         // Distance the RPM uses right now: camera during a shot with a good look, else Pinpoint
         if (Double.isNaN(cameraDistanceInches)) {
             telemetry.addData("RPM dist", "%.1f in (pp)", targetDistanceInches);
@@ -1339,8 +1383,65 @@ public abstract class Match4AutoBase extends Match4Common {
         pinpoint.setOffsets(25.4 * xPodOffsetInches, 25.4 * yPodOffsetInches, DistanceUnit.MM);
         pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
         pinpoint.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD, GoBildaPinpointDriver.EncoderDirection.REVERSED);
+        calibratePinpoint(startXInches, startYInches, startHeadingDegrees);
+    }
+
+    /**
+     * Recalibrates the Pinpoint gyro and sets the start point. The robot must be still. Takes ~0.55 s.
+     * Always runs to the end, even if PLAY is pressed (only STOP ends it early): the robot can't start driving
+     * with a half-finished calibration or without its start point.
+     */
+    private void calibratePinpoint(double startXInches, double startYInches, double startHeadingDegrees) {
         pinpoint.resetPosAndIMU();
-        sleep(500);
-        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, startXInches, startYInches, AngleUnit.DEGREES, startHeadingDegrees));
+        sleep(PINPOINT_CALIBRATE_MS); // PLAY doesn't cut this short
+        // Set the start point and read it back. Try again if the I2C bus dropped it.
+        for (int attempt = 0; attempt < 5 && !isStopRequested(); attempt++) {
+            pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, startXInches, startYInches, AngleUnit.DEGREES, startHeadingDegrees));
+            sleep(50);
+            pinpoint.update();
+            if (pinpointReadOk()) {
+                Pose2D pose = pinpoint.getPosition();
+                double missInches = Math.hypot(pose.getX(DistanceUnit.INCH) - startXInches, pose.getY(DistanceUnit.INCH) - startYInches);
+                double missDegrees = Math.abs(AngleUnit.normalizeDegrees(pose.getHeading(AngleUnit.DEGREES) - startHeadingDegrees));
+                if (missInches < 1.0 && missDegrees < 1.0) {
+                    break;
+                }
+            }
+        }
+        driftCheckActive = false; // start the drift check over from the new heading
+        sinceCalibrationTimer.reset();
+    }
+
+    /**
+     * INIT only, call once per loop after a good Pinpoint read. The gyro gives the heading, the pods don't. So if the
+     * heading moves while both pods are still, it is gyro drift: recalibrate and go back to the start point.
+     * If the pods turned, somebody moved the robot: no recalibration, the check starts over.
+     * If it is back at the limit within DRIFT_ALERT_WITHIN_MS of a recalibration, driftAlert goes on until the next INIT.
+     */
+    private void checkInitDrift() {
+        if (driftAlert) {
+            return;
+        }
+        double headingDeg = pinpoint.getPosition().getHeading(AngleUnit.DEGREES);
+        int encoderX = pinpoint.getEncoderX();
+        int encoderY = pinpoint.getEncoderY();
+        boolean robotMoved = Math.abs(encoderX - driftStartEncoderX) > INIT_POD_STILL_TICKS
+                || Math.abs(encoderY - driftStartEncoderY) > INIT_POD_STILL_TICKS;
+        if (!driftCheckActive || robotMoved) {
+            driftCheckActive = true;
+            driftStartHeadingDeg = headingDeg;
+            driftStartEncoderX = encoderX;
+            driftStartEncoderY = encoderY;
+        }
+        initDriftDeg = AngleUnit.normalizeDegrees(headingDeg - driftStartHeadingDeg);
+        if (Math.abs(initDriftDeg) > INIT_DRIFT_LIMIT_DEG && !isStarted()) {
+            if (initRecalibrations >= 1 && sinceCalibrationTimer.milliseconds() < DRIFT_ALERT_WITHIN_MS) {
+                driftAlert = true; // the recalibration didn't fix it
+                return;
+            }
+            initRecalibrations++;
+            updateTelemetry("RECALIBRATING PINPOINT - KEEP STILL");
+            calibratePinpoint(autoStartXInches, autoStartYInches, autoStartHeadingDegrees);
+        }
     }
 }
